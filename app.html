@@ -1,0 +1,1684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webwalk</title>
+<link rel="icon" href="icons/icon-32.png">
+<link rel="stylesheet" href="ui.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--black); color: var(--text); font: 14px/1.45 var(--font); overflow: hidden; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  [hidden] { display: none !important; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: #45454f; border: 3px solid transparent; background-clip: content-box; }
+
+  /* The strip along the top is the window's own title bar: the window is dragged by it, and in the app's
+     own program the minimise, maximise and close buttons are drawn over its right end. */
+  #bar { height: 38px; display: flex; align-items: center; gap: 9px; padding-left: 14px; background: var(--black); border-bottom: 1px solid #17171B;
+    -webkit-app-region: drag; user-select: none; }
+  #bar svg { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 3.3; stroke-linecap: round; stroke-linejoin: round; }
+  #bar > svg .solid { fill: var(--accent); stroke: none; }
+  #bar span { font: 600 13px/1 var(--display); letter-spacing: .02em; }
+  body.mac #bar { padding-left: 84px; }   /* the Mac's three window buttons sit here */
+  /* The one button on the strip: it is there only while a newer version is ready. The strip drags the
+     window, so the button has to say that it does not. */
+  #bar .ib { -webkit-app-region: no-drag; width: 28px; height: 28px; border-radius: 9px; margin-left: 2px; color: var(--accent); }
+  #bar .ib svg { width: 16px; height: 16px; stroke-width: 2; }
+
+  /* Three parts: the chats, the video, and the conversation with this chat. Either side can be folded
+     to a narrow rail, and dragged wider or narrower by its inner edge. */
+  #app { --lw: var(--left, 280px); --rw: var(--right, 380px); display: grid; grid-template-columns: var(--lw) minmax(0, 1fr) var(--rw); grid-template-rows: minmax(0, 1fr); height: calc(100% - 38px); }
+  body.no-left #app { --lw: 56px; }
+  body.no-right #app { --rw: 56px; }
+  aside { position: relative; background: var(--ink); min-width: 0; display: flex; flex-direction: column; }
+  #left { border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); }
+  .full { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+  .rail { display: none; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; }
+  body.no-left #left .full, body.no-right #right .full { display: none; }
+  body.no-left #left .rail, body.no-right #right .rail { display: flex; }
+  .grip { position: absolute; top: 0; bottom: 0; width: 9px; z-index: 5; cursor: col-resize; touch-action: none; }
+  #gripLeft { right: -5px; } #gripRight { left: -5px; }
+  .grip::after { content: ""; position: absolute; top: 50%; left: 3px; width: 3px; height: 44px; margin-top: -22px; border-radius: 3px; background: var(--line2); transition: background .15s, box-shadow .15s; }
+  .grip:hover::after, body.resizing .grip.active::after { background: var(--accent); box-shadow: 0 0 12px rgba(255, 107, 26, .6); }
+  body.no-left #gripLeft, body.no-right #gripRight { display: none; }
+  body.resizing { cursor: col-resize; user-select: none; }
+  body.resizing #feed { pointer-events: none; }
+
+  .head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 6px 18px; min-height: 60px; }
+  .head h1 { flex: 1; margin: 0; font: 600 12px/1 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+  .scroll { overflow: auto; flex: 1; min-height: 0; padding: 0 14px 16px; }
+
+  #middle { position: relative; min-width: 0; background: #000; }
+  #feed { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
+  #empty .in { display: grid; gap: 14px; justify-items: center; max-width: 380px; }
+  #empty h2 { margin: 0; font: 600 20px/1.2 var(--display); color: var(--text); }
+  #empty p { margin: 0; }
+  #starters { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 6px; }
+  #modelNote { margin: 0 14px 10px; padding: 10px 12px; border: 1px solid rgba(255, 180, 84, .45); border-radius: 14px; background: rgba(255, 180, 84, .07); color: var(--text); font-size: 13px; display: flex; gap: 8px; align-items: flex-start; }
+  #modelNote .what { flex: 1; min-width: 0; }
+  #modelNote code { white-space: nowrap; font: 600 12px/1 ui-monospace, Consolas, monospace; color: var(--accent); padding: 2px 5px; border-radius: 5px; background: #000; user-select: all; }
+  #modelNote a { color: var(--accent); }
+  #modelNote .gpt { display: flex; margin: 9px 0 8px; }
+  #modelNote .other { display: block; color: var(--dim); }
+  #modelNote .other a { color: var(--accent); }
+  /* The one button that keeps its words: "Continue with ChatGPT" is the wording OpenAI asks for. */
+  .gpt { display: inline-flex; align-items: center; padding: 7px 14px; border: 1px solid #fff; border-radius: 999px; background: #fff; color: #000; font: 600 13px/1.2 var(--font); white-space: nowrap; cursor: pointer; }
+  .gpt:hover, .gpt:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+  .gpt:disabled { opacity: .6; cursor: default; }
+  .gpt.small { padding: 4px 10px; font-size: 12px; }
+  /* Who answers this chat, under the message box. */
+  #planLine { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: -6px 14px 10px; padding: 0 6px 0 14px; font-size: 12px; color: var(--dim); }
+  #planLine .who { color: var(--text); font-weight: 600; }
+  #planLine a { color: var(--accent); }
+  #planLine .gap { flex: 1; }
+  /* The terms and the privacy page: a line of its own at the foot of the chat, quiet until pointed
+     at. It is not on the line above, which has no room for it in a panel of the usual width. The
+     links open in the person's own browser. */
+  #legalLine { display: flex; justify-content: flex-end; gap: 12px; margin: -4px 14px 8px; padding: 0 14px; font-size: 11px; line-height: 16px; }
+  #planLine:not([hidden]) + #legalLine { margin-top: -8px; }
+  #legalLine a { color: var(--dim); text-decoration: none; }
+  #legalLine a:hover, #legalLine a:focus-visible { color: var(--accent); outline: none; }
+  .msg a.usage { display: inline-block; margin-top: 6px; color: var(--accent); font-weight: 600; }
+  #planBox { width: min(420px, 92vw); padding: 0; border: 1px solid var(--line2); border-radius: 18px; background: var(--ink); color: var(--text); box-shadow: 0 24px 80px rgba(0, 0, 0, .7); }
+  #planBox::backdrop { background: rgba(0, 0, 0, .6); }
+  #planBox .in { display: flex; flex-direction: column; gap: 12px; padding: 22px 22px 18px; }
+  #planBox .k { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+  #planBox h2 { margin: 0; font: 600 20px/1.25 var(--display); }
+  #planBox p { margin: 0; color: var(--dim); font-size: 14px; }
+  #planBox a { color: var(--accent); }
+  #planBox .acts { display: flex; justify-content: flex-end; padding-top: 4px; }
+  /* The box that asks for agreement to the terms looks like the one above. */
+  #termsBox { width: min(460px, 92vw); padding: 0; border: 1px solid var(--line2); border-radius: 18px; background: var(--ink); color: var(--text); box-shadow: 0 24px 80px rgba(0, 0, 0, .7); }
+  #termsBox::backdrop { background: rgba(0, 0, 0, .78); }
+  #termsBox .in { display: flex; flex-direction: column; gap: 12px; padding: 22px 22px 18px; }
+  #termsBox .k { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+  #termsBox h2 { margin: 0; font: 600 20px/1.25 var(--display); }
+  #termsBox p { margin: 0; color: var(--dim); font-size: 14px; }
+  #termsBox a { color: var(--accent); }
+  #termsBox .acts { display: flex; justify-content: flex-end; padding-top: 4px; }
+  #termsYes { display: inline-flex; align-items: center; padding: 8px 16px; border: 0; border-radius: 999px; background: var(--accent); color: #000; font: 600 13px/1.2 var(--font); cursor: pointer; }
+  #termsYes:hover, #termsYes:focus-visible { outline: none; box-shadow: 0 0 0 2px #fff; }
+  #termsYes:disabled { opacity: .6; cursor: default; }
+
+  .field { background: #000; border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+  .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 14px var(--glow-faint); }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 999px; border: 1px solid var(--line2); background: var(--raised); color: var(--text); }
+  .pill:hover, .pill:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; box-shadow: 0 0 14px var(--glow-faint); }
+  .pill:disabled { opacity: .6; cursor: default; }
+  .pill svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  svg[data-name="more"] { stroke-width: 2.8; }
+
+  /* Chat list: pinned ones first, then the rest, most recently opened on top. */
+  #chats { overflow: auto; flex: 1; min-height: 0; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+  #chats .label { padding: 10px 12px 4px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  #chats .row { display: flex; align-items: center; gap: 2px; border-radius: 12px; padding-right: 4px; }
+  #chats .row:hover { background: var(--hover); }
+  #chats .row[aria-current="true"] { background: var(--raised); }
+  #chats button.pick { appearance: none; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left; background: none; border: 0; padding: 10px 12px; border-radius: 12px; }
+  #chats button.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #chats .name { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #chats .row[aria-current="true"] .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); vertical-align: 1px; }
+  #chats .sub { display: block; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #chats .more { opacity: 0; }
+  #chats .row:hover .more, #chats .row[aria-current="true"] .more, #chats .more:focus-visible { opacity: 1; }
+  #chats input.rename { flex: 1; margin: 5px 4px 5px 6px; }
+  #chats .none { padding: 10px 12px; color: var(--dim); }
+
+  /* The Library sits under the chats and stays in view: the lists of videos to get back to. */
+  #library { flex: none; padding: 4px 8px 10px; border-top: 1px solid var(--line); }
+  #library .label { padding: 10px 12px 4px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  #libLists { display: flex; flex-direction: column; gap: 2px; }
+  #libLists button { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; padding: 8px 12px; border-radius: 12px; color: var(--text); }
+  #libLists button:hover { background: var(--hover); }
+  #libLists button[aria-current="true"] { background: var(--raised); }
+  #libLists button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #libLists svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #libLists button[aria-current="true"] svg { stroke: var(--accent); }
+  #libLists .name { flex: 1; font-weight: 500; }
+  #libLists .n { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  /* A Library list has no conversation and no recipe, so it has no right panel: the middle is all of it. */
+  body.lib #app { --rw: 0px; }
+  body.lib #right { display: none; }
+
+  /* The directory: every video of the open feed at a glance, as a grid or a list. It lies under the
+     player; the player shrinks into the corner (or, with nothing playing, into the tile of the video
+     it was showing), and grows out of the tile that is picked. */
+  #feed { background: #000; z-index: 2; transform-origin: 0 0; }
+  #feed.tucked { visibility: hidden; pointer-events: none; }
+  /* The small player: the same player, playing on in the bottom right corner of the middle while the
+     directory has the rest. It is really laid out at that size, so the page inside can show its small
+     controls; the way there and back is drawn with the same shrinking as into a tile. */
+  #feed.mini { inset: auto 16px 16px auto; width: min(356px, calc(100% - 32px)); height: auto; aspect-ratio: 16 / 9; z-index: 3;
+    border-radius: 12px; outline: 1px solid var(--line2); box-shadow: 0 12px 44px rgba(0, 0, 0, .7); }
+  body.mini-on #dirScroll { padding-bottom: 220px; }   /* the last tiles can be scrolled clear of it */
+  #dir { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; background: var(--black); }
+  #dir .dhead { display: flex; align-items: center; gap: 6px; padding: 10px 14px 8px 22px; min-height: 60px; }
+  #dirTitle { margin: 0; font: 600 20px/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dirCount { color: var(--dim); font-size: 13px; margin-left: 6px; white-space: nowrap; }
+  #dir .grow { flex: 1; }
+  #dirScroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 24px; }
+  #dirItems { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 18px 14px; }
+  #dirNote { margin: 18px 6px 0; color: var(--dim); font-size: 13px; }
+  .tile { position: relative; min-width: 0; border-radius: 14px; }
+  .tile .open { appearance: none; display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 0; border: 0; background: none; text-align: left; color: var(--text); border-radius: 14px; }
+  .tile .open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .tile .thumb { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: var(--card); outline: 1px solid var(--line); outline-offset: -1px; }
+  .tile .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .ph { position: absolute; inset: 0; display: grid; place-items: center; }
+  .tile .ph svg { width: 34px; height: 34px; opacity: .5; }
+  .tile svg { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tile svg .solid { fill: var(--accent); stroke: none; }
+  .tile .len { position: absolute; right: 6px; bottom: 6px; padding: 2px 6px; border-radius: 6px; background: rgba(0, 0, 0, .78); font: 600 11px/1.3 var(--font); font-variant-numeric: tabular-nums; }
+  .tile .txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 0 2px; }
+  .tile .name { font-weight: 500; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .tile .sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); min-width: 0; font-variant-numeric: tabular-nums; }
+  .tile .sub svg { flex: none; width: 15px; height: 15px; }
+  .tile .sub span, .tile .why { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .why { display: none; font-size: 12px; color: var(--dim); }
+  .tile:hover .thumb { outline-color: var(--line2); }
+  .tile:hover .name { color: #fff; }
+  /* Already watched in this chat: a little quieter. A video that no longer plays: quieter still. */
+  /* How far a video was watched: a thin line along the bottom of its picture, full once it was finished.
+     A video that was only swiped past has none. */
+  .tile .reached { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255, 255, 255, .24); }
+  .tile .reached i { display: block; height: 100%; width: calc(var(--part) * 100%); background: var(--accent); }
+  .tile.gone .open { opacity: .45; }
+  /* Not checked against the feed's rules yet: it may still be left out. */
+  .tile.checking .open { opacity: .4; }
+  /* The video that was playing last: where the player went, and where it comes back from. */
+  .tile .lastmark { display: none; position: absolute; left: 6px; top: 6px; padding: 3px 8px; border-radius: 999px; background: var(--accent); color: #000; font: 600 11px/1.3 var(--font); }
+  .tile.last .thumb { outline: 2px solid var(--accent); outline-offset: 0; box-shadow: 0 0 22px var(--glow-faint); }
+  .tile.last .thumb img { opacity: 1; }
+  .tile.last .lastmark { display: block; }
+  .tile .more { position: absolute; right: 4px; top: 4px; opacity: 0; background: rgba(0, 0, 0, .7); }
+  .tile:hover .more, .tile .more:focus-visible { opacity: 1; }
+  /* The same videos as a list: one to a line, with the reason each is here. */
+  #dirItems.list { grid-template-columns: minmax(0, 1fr); gap: 4px; max-width: 900px; }
+  #dirItems.list .tile { padding: 6px; }
+  #dirItems.list .tile:hover { background: var(--hover); }
+  #dirItems.list .open { flex-direction: row; align-items: center; gap: 14px; }
+  #dirItems.list .thumb { width: 150px; flex: none; }
+  #dirItems.list .txt { flex: 1; }
+  #dirItems.list .why { display: block; }
+  #dirItems.list .more { top: 50%; right: 8px; transform: translateY(-50%); }
+
+  /* Right panel: the chat's name on top, then two tabs (the conversation, the recipe). What is playing is said on the player. */
+  #details { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  #right .head { padding-left: 10px; }
+  #titleInput { flex: 1; min-width: 0; background: none; border: 1px solid transparent; border-radius: 10px; padding: 7px 8px; font: 600 17px/1.2 var(--display); text-overflow: ellipsis; }
+  #titleInput:hover { border-color: var(--line2); }
+  #titleInput:focus { border-color: var(--accent); outline: none; background: #000; }
+  #noChat { flex: 1; padding-left: 8px; color: var(--dim); }
+  .card { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 12px 14px; }
+  .tabs { display: flex; gap: 4px; margin: 0 14px 4px; padding: 4px; border-radius: 13px; background: var(--card); }
+  .tab { flex: 1; min-height: 40px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--dim); }
+  .tab:hover, .tab:focus-visible { color: var(--text); outline: none; }
+  .tab[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 500; border-color: var(--accent); box-shadow: 0 0 14px var(--glow-faint); }
+
+  /* The conversation */
+  #talkPane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  #messages { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 88%; padding: 10px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; text-align: start; }
+  .msg.you { align-self: flex-end; background: #1E1F24; border-bottom-right-radius: 4px; }
+  .msg.director { align-self: flex-start; background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.note { align-self: center; max-width: 100%; color: var(--dim); font-size: 12px; text-align: center; padding: 0 8px; }
+  .msg.note.problem { color: var(--warn); }
+  .msg.note .pill { display: flex; margin: 8px auto 0; font-size: 13px; }
+  /* A question the app asks about the feed, and the next steps the chat offers: a row of answers to press. */
+  .msg.note.question { color: var(--text); font-size: 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 10px 12px; }
+  .msg.note.question .chose { display: block; margin-top: 4px; color: var(--dim); font-size: 12px; }
+  .answers { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 8px; }
+  .offers { align-self: flex-start; display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; margin-top: -2px; }
+  .answers .pill, .offers .pill, .msg.note .answers .pill { display: inline-flex; margin: 0; font-size: 13px; padding: 6px 12px; }
+  .byItself { align-self: flex-start; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; margin-bottom: -4px; }
+  .changed { align-self: stretch; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); margin-top: -4px; overflow-wrap: anywhere; }
+  .changed .what { flex: 1; min-width: 0; }
+  .took { opacity: .8; white-space: nowrap; }
+  .starter { margin: auto 0; text-align: center; color: var(--dim); display: grid; gap: 8px; justify-items: center; padding: 12px 0; }
+  .starter .pill { white-space: normal; text-align: left; border-radius: 14px; }
+  #talkStatus { min-height: 22px; padding: 0 16px 4px; font-size: 12px; color: var(--warn); }
+  #composer { display: flex; gap: 8px; align-items: flex-end; margin: 0 14px 14px; padding: 6px 6px 6px 14px; border: 1px solid var(--line2); border-radius: 26px; background: var(--card); }
+  #composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 16px var(--glow-faint); }
+  #say { flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: 140px; padding: 11px 0; background: none; border: 0; outline: none; }
+
+  /* The recipe */
+  section { margin-top: 18px; }
+  section h3 { font: 600 11px/1.3 var(--display); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 0 0 9px; }
+  #sources, #rules { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+  #sources li, #rules li { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 12px; padding: 7px 6px 7px 12px; background: var(--card); }
+  #sources li.dim, #rules li.dim { padding: 10px 12px; }
+  #sources .what, #rules .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #sources .kind, #sources .state, #rules .ask, #rules .does { color: var(--dim); font-size: 12px; display: block; }
+  #sources .state.bad { color: var(--warn); }
+  label.check { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; }
+  label.check input { margin-top: 3px; accent-color: var(--accent); }
+  .row2 { display: flex; gap: 6px; align-items: center; }
+  .row2.wrap { flex-wrap: wrap; }
+  select.field { flex: 0 0 auto; max-width: 46%; }
+  input.grow { flex: 1 1 100px; }
+  label.line { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--dim); }
+  label.line input { width: 84px; }
+  #status { color: var(--warn); font-size: 13px; min-height: 20px; margin-top: 8px; }
+  #undoBox { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+  #undoBox .what { flex: 1; min-width: 0; }
+  #log { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; }
+  #log li { overflow-wrap: anywhere; }
+  #log time { color: var(--dim); font-size: 12px; display: block; }
+  .dim { color: var(--dim); }
+  .hint { color: var(--dim); font-size: 12px; margin: 8px 0 0; }
+
+  /* A shared feed, shown before it is added. */
+  #sharedBox { width: min(460px, 92vw); max-height: 86vh; padding: 0; border: 1px solid var(--line2); border-radius: 18px; background: var(--ink); color: var(--text); box-shadow: 0 24px 80px rgba(0, 0, 0, .7); }
+  #sharedBox::backdrop { background: rgba(0, 0, 0, .6); }
+  #sharedBox .in { display: flex; flex-direction: column; gap: 12px; padding: 20px 20px 16px; max-height: 86vh; }
+  #sharedBox .k { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+  #sharedBox h2 { margin: 0; font: 600 20px/1.25 var(--display); overflow-wrap: anywhere; }
+  #sharedBox .list { overflow: auto; min-height: 0; display: grid; gap: 6px; }
+  #sharedBox .item, #sharedBox .starts { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; background: var(--card); overflow-wrap: anywhere; }
+  #sharedBox .starts { border-color: var(--line2); }
+  #sharedBox .item span { display: block; font-size: 12px; color: var(--dim); }
+  #sharedBox h3 { margin: 6px 0 0; font: 600 11px/1.3 var(--display); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
+  #sharedBox .acts { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+</style>
+</head>
+<body>
+<header id="bar">
+  <!-- The mark, in its cut for small sizes: the same figure as in ui.js, on thicker legs. -->
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" d="M11.36 .78a7.91 7.91 0 1 0 0 15.81a7.91 7.91 0 1 0 0-15.81zM9.45 5.63q0-1.28 1.1-.62l4.51 2.73q1.02.95 0 1.89l-4.51 2.73q-1.1.66-1.1-.62z"/><path d="M9.07 15.06l-2.3 5.61 3.06.77M13.66 15.06l2.55 5.1 3.06-.77"/></svg>
+  <span>Webwalk</span>
+  <button class="ib flat" id="updateBtn" data-icon="update" aria-label="A newer version is ready. Restart to update" data-tip="A newer version is ready. Restart to update" hidden></button>
+</header>
+<div id="app">
+  <aside id="left" aria-label="Chats">
+    <div class="full">
+      <div class="head">
+        <h1>Chats</h1>
+        <button class="ib flat" id="newChat" data-icon="plus" aria-label="New chat" data-tip="New chat" data-key="Ctrl N"></button>
+        <button class="ib flat" id="hideLeft" data-icon="panelLeft" aria-label="Hide the chats" data-tip="Hide the chats" data-key="["></button>
+      </div>
+      <div id="chats"></div>
+      <nav id="library" aria-label="Library">
+        <div class="label">Library</div>
+        <div id="libLists"></div>
+      </nav>
+    </div>
+    <div class="rail">
+      <button class="ib flat" id="showLeft" data-icon="panelLeft" aria-label="Show the chats" data-tip="Show the chats" data-key="[" data-tip-side="right"></button>
+      <button class="ib flat" id="newChatRail" data-icon="plus" aria-label="New chat" data-tip="New chat" data-key="Ctrl N" data-tip-side="right"></button>
+    </div>
+    <div class="grip" id="gripLeft" data-tip="Drag to resize. Double-click to reset." data-tip-side="right"></div>
+  </aside>
+
+  <main id="middle">
+    <section id="dir" aria-label="All the videos of this feed" hidden>
+      <div class="dhead">
+        <h2 id="dirTitle"></h2><span id="dirCount"></span>
+        <span class="grow"></span>
+        <button class="ib flat" id="dirBack" data-icon="play" aria-label="Back to the video" data-tip="Back to the video" data-key="Esc" hidden></button>
+        <button class="ib flat" id="dirView" data-icon="list" aria-label="Show as a list" data-tip="Show as a list"></button>
+        <button class="ib flat" id="clearLib" data-icon="trash" aria-label="Clear the history" data-tip="Clear the history" hidden></button>
+      </div>
+      <div id="dirScroll"><div id="dirItems"></div><p id="dirNote"></p></div>
+    </section>
+    <iframe id="feed" title="Video feed" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" hidden></iframe>
+    <div id="empty"><div class="in">
+      <h2 id="emptyTitle">What do you want to watch?</h2>
+      <p id="emptyText">Each chat has its own feed. Pick one on the left, or start a new one and describe it in a sentence.</p>
+      <button class="ib go big" id="newChatBig" data-icon="plus" aria-label="New chat" data-tip="New chat" data-key="Ctrl N"></button>
+      <p id="startersLead" class="dim">Or start from one of these and change it as you watch:</p>
+      <div id="starters"></div>
+    </div></div>
+  </main>
+
+  <aside id="right" aria-label="This chat">
+    <div class="grip" id="gripRight" data-tip="Drag to resize. Double-click to reset." data-tip-side="left"></div>
+    <div class="full">
+      <div class="head">
+        <span id="noChat">No chat open</span>
+        <input id="titleInput" aria-label="Chat name" maxlength="80" dir="auto" data-tip="Click to rename" hidden>
+        <button class="ib flat" id="shareChat" data-icon="share" aria-label="Share this feed" data-tip="Share this feed: copies a link. Anyone can watch it in a browser, or add it in their own Webwalk." hidden></button>
+        <button class="ib flat" id="deleteChat" data-icon="trash" aria-label="Delete this chat" data-tip="Delete this chat" hidden></button>
+        <button class="ib flat" id="hideRight" data-icon="panelRight" aria-label="Hide this panel" data-tip="Hide this panel" data-key="]"></button>
+      </div>
+      <div id="details" hidden>
+        <div class="tabs" role="tablist">
+          <button class="tab" id="tabTalk" role="tab" aria-controls="talkPane" aria-selected="true">Chat</button>
+          <button class="tab" id="tabRecipe" role="tab" aria-controls="recipePane" aria-selected="false">Recipe</button>
+        </div>
+
+        <div id="talkPane" role="tabpanel" aria-labelledby="tabTalk">
+          <div id="messages" aria-live="polite"></div>
+          <div id="talkStatus" role="status"></div>
+          <div id="modelNote" role="status" hidden>
+            <span class="what" id="modelText"></span>
+            <button class="ib flat small" id="modelAgain" type="button" data-icon="refresh" aria-label="Check again" data-tip="Check again" data-tip-side="top"></button>
+            <button class="ib flat small" id="modelCancel" type="button" data-icon="close" aria-label="Stop waiting" data-tip="Stop waiting for the sign-in" data-tip-side="top" hidden></button>
+          </div>
+          <form id="composer">
+            <textarea id="say" rows="1" dir="auto" placeholder="What do you want to watch?" aria-label="Message"></textarea>
+            <button class="ib go" id="send" data-icon="send" aria-label="Send" data-tip="Send" data-key="Enter" data-tip-side="top"></button>
+          </form>
+          <div id="planLine" hidden>
+            <span class="who" id="planWho"></span>
+            <a id="planUsage" target="_blank" rel="noreferrer" hidden>Manage usage</a>
+            <span class="gap"></span>
+            <button class="gpt small" id="planSwitch" type="button" hidden>Continue with ChatGPT</button>
+            <button class="ib flat small" id="planMenu" type="button" data-icon="more" aria-label="ChatGPT account" data-tip="ChatGPT account" data-tip-side="top" hidden></button>
+          </div>
+          <!-- The terms and the privacy page, on the public site. The line is there whoever answers, and
+               before anybody does, so that they can be read before anything is used. -->
+          <div id="legalLine">
+            <a class="legal" href="https://webwalk.ai/terms.html" target="_blank" rel="noreferrer">Terms</a>
+            <a class="legal" href="https://webwalk.ai/privacy.html" target="_blank" rel="noreferrer">Privacy</a>
+          </div>
+        </div>
+
+        <div id="recipePane" class="scroll" role="tabpanel" aria-labelledby="tabRecipe" hidden>
+          <section>
+            <h3>Where this feed's videos come from</h3>
+            <ul id="sources"></ul>
+            <div class="row2">
+              <select class="field" id="kind" aria-label="Kind of source">
+                <option value="youtube/search">YouTube search</option>
+                <option value="youtube/playlists">YouTube playlists</option>
+                <option value="tiktok/search">TikTok search</option>
+                <option value="tiktok/tag">TikTok hashtag</option>
+                <option value="tiktok/creator">TikTok creator</option>
+                <option value="facebook/page">Facebook Page</option>
+              </select>
+              <input class="field grow" id="query" placeholder="octopus camouflage" aria-label="Search words, hashtag, creator or Page name">
+              <button class="ib flat" id="addSource" type="button" data-icon="plus" aria-label="Add this source" data-tip="Add this source" data-key="Enter"></button>
+            </div>
+            <label class="line">Nothing longer than <input class="field" id="maxSeconds" type="number" min="0" step="5" placeholder="any"> seconds</label>
+            <label class="line">Nothing with fewer than <input class="field" id="minViews" type="number" min="0" step="1000" placeholder="any"> views</label>
+            <label class="line">Nothing older than <input class="field" id="maxAgeMonths" type="number" min="0" step="1" placeholder="any"> months</label>
+            <label class="check"><input type="checkbox" id="orderViews"> <span>The most viewed first</span></label>
+            <label class="line">Leave out titles with <input class="field grow" id="exclude" placeholder="compilation, reaction" style="width:auto;flex:1"></label>
+            <div class="row2" style="margin-top:12px">
+              <button class="ib go" id="saveRecipe" type="button" data-icon="check" aria-label="Save and rebuild the list" data-tip="Save and rebuild the list"></button>
+              <button class="ib flat" id="refresh" type="button" data-icon="refresh" aria-label="Read the sources again" data-tip="Read the sources again now"></button>
+            </div>
+            <div id="undoBox" hidden></div>
+            <label class="check"><input type="checkbox" id="autoBox"> <span>Let the chat add sources by itself when this feed runs low or a source stops working</span></label>
+            <p class="hint">Either way, the app reads these sources again for new videos every few hours while the chat is open, and sooner when few videos are left. Each change the chat makes by itself is said in the Chat tab and can be undone.</p>
+            <p class="hint">The chat writes this recipe for you; you can also change it by hand here. <span id="readHint">Reading a source opens a browser window for a few seconds; it stays minimised on the taskbar. Facebook videos only play when this window was opened with shell.cmd.</span></p>
+            <div id="status" role="status"></div>
+          </section>
+
+          <section>
+            <h3>Rules: what every video is checked against</h3>
+            <ul id="rules"></ul>
+            <p class="hint">A rule is a yes/no question a fast judge answers for each video, going only by its title and creator; it cannot see the video. Ask in the Chat tab to add or change one. Removing one here takes effect when you save.</p>
+          </section>
+
+          <section>
+            <h3>What changed</h3>
+            <ul id="log"></ul>
+          </section>
+        </div>
+      </div>
+    </div>
+    <div class="rail">
+      <button class="ib flat" id="showRight" data-icon="panelRight" aria-label="Show this chat's panel" data-tip="Show the chat and its recipe" data-key="]" data-tip-side="left"></button>
+    </div>
+  </aside>
+</div>
+
+<dialog id="sharedBox" aria-labelledby="sharedTitle">
+  <div class="in">
+    <div class="k">A feed someone shared</div>
+    <h2 id="sharedTitle"></h2>
+    <div class="list" id="sharedList"></div>
+    <p class="hint" id="sharedNote"></p>
+    <div class="acts">
+      <button class="ib flat" id="sharedNo" type="button" data-icon="close" aria-label="Do not add it" data-tip="Do not add it" data-key="Esc" data-tip-side="top"></button>
+      <button class="ib go" id="sharedYes" type="button" data-icon="check" aria-label="Add it as a new chat" data-tip="Add it as a new chat" data-tip-side="top"></button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="planBox" aria-labelledby="planTitle">
+  <div class="in">
+    <div class="k">ChatGPT</div>
+    <h2 id="planTitle">You're using your ChatGPT plan</h2>
+    <p>From now on Webwalk's chat, its sorting of videos by your rules and its search for accounts are answered by ChatGPT's models and count against your ChatGPT plan. To sign you in, OpenAI gives Webwalk your name and email address; they stay on this computer, and nothing else of your ChatGPT account is used or seen.</p>
+    <p>ChatGPT's settings show what Webwalk uses and let you limit it: <a id="planBoxUsage" target="_blank" rel="noreferrer">Manage usage</a></p>
+    <div class="acts"><button class="gpt" id="planGot" type="button">Got it</button></div>
+  </div>
+</dialog>
+
+<dialog id="termsBox" aria-labelledby="termsTitle">
+  <div class="in">
+    <div class="k">Before you start</div>
+    <h2 id="termsTitle">The terms, and what stays with you</h2>
+    <p>Webwalk plays videos in the players of YouTube, TikTok and Facebook, so their terms hold for you here too. Webwalk uses YouTube API Services: by using Webwalk you agree to be bound by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a>.</p>
+    <p>Your chats, your feeds and your Library are kept on this computer. The privacy page says what goes to the platforms and to the AI you choose, and what does not.</p>
+    <p>By pressing the button you agree to Webwalk's <a href="https://webwalk.ai/terms.html" target="_blank" rel="noreferrer">terms of use</a> and to its <a href="https://webwalk.ai/privacy.html" target="_blank" rel="noreferrer">privacy page</a>. If you do not agree, close Webwalk.</p>
+    <div class="acts"><button id="termsYes" type="button">Agree and continue</button></div>
+  </div>
+</dialog>
+
+<script src="ui.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $ = sel => document.querySelector(sel);
+  const PARAMS = new URLSearchParams(location.search);
+  const SHELL = PARAMS.get('shell') === '1';
+  // On a Mac the Command key does what Ctrl does on Windows, and it is written ⌘ in the tooltips.
+  const MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
+  const keyName = key => (MAC ? String(key).replace(/^Ctrl /, '⌘') : key);
+  if (MAC) {
+    if (SHELL) document.body.classList.add('mac');
+    for (const b of document.querySelectorAll('[data-key]')) b.dataset.key = keyName(b.dataset.key);
+  }
+  // Inside the app's own program (shell/main.mjs) sources are read in a window of its own that is never shown.
+  if (SHELL) $('#readHint').textContent = 'Sources are read inside this app, in a window that is never shown.';
+  const KIND = { 'youtube/search': 'YouTube search', 'youtube/playlists': 'YouTube playlists', 'tiktok/search': 'TikTok search', 'tiktok/tag': 'TikTok hashtag', 'tiktok/creator': 'TikTok creator', 'facebook/page': 'Facebook Page' };
+  const SITE = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook' };
+  const HINT = { 'youtube/search': 'octopus camouflage', 'youtube/playlists': 'top hits 2026', 'tiktok/search': 'lyrebird', 'tiktok/tag': 'octopus', 'tiktok/creator': 'natgeo', 'facebook/page': 'NatGeoTV' };
+  // Feeds to start from. Each is a ready recipe, so it plays without the AI having to be asked first.
+  // They read from YouTube only: it has answered every time, where TikTok sometimes asks to confirm a
+  // person is there, and a first feed should simply work. Other platforms are a sentence away in the chat.
+  const yt = query => ({ platform: 'youtube', how: 'search', query });
+  const STARTER_FEEDS = [
+    { title: 'Ocean life', recipe: { sources: [yt('octopus camouflage'), yt('manta ray underwater'), yt('deep sea creatures')], limits: { maxSeconds: 240 } } },
+    { title: 'Street food', recipe: { sources: [yt('street food'), yt('night market food'), yt('street food cooking no talking')], limits: { maxSeconds: 240 } } },
+    { title: 'Restoration, no talking', recipe: { sources: [yt('restoration no talking'), yt('old tool restoration'), yt('furniture restoration')], limits: { maxSeconds: 900 } } },
+    { title: 'Clever animals', recipe: { sources: [yt('clever animals'), yt('animals solving problems'), yt('smart crows')], limits: { maxSeconds: 180 } } },
+    { title: 'Space', recipe: { sources: [yt('space telescope images explained'), yt('astronaut life on the space station'), yt('rocket launch close up')], limits: { maxSeconds: 300 } } },
+  ];
+  const STARTERS = ['Clever animals doing surprising things, nothing longer than two minutes', 'Woodworking and restoration, calm, no talking heads', 'Street food from around the world, short clips'];
+
+  let chats = [];
+  let chat = null;        // the selected chat, as the server last described it
+  let recipe = null;      // the recipe as shown in the Recipe tab
+  let dirty = false;      // true while that recipe has hand edits that are not saved yet
+  let live = null;        // the open line to the server for the selected chat
+  let reading = '';       // which source the server is reading right now, if any
+  let thinkingSince = 0;  // when the director started on an answer (0: it is not thinking)
+  let ticker = 0;
+  const leaving = new Set();   // chats deleted a moment ago that can still be brought back
+
+  // What this window remembers between visits (panel widths, which panels are folded, the open tab).
+  const store = {
+    get(key) { try { return localStorage.getItem(`webwalk.${key}`); } catch { return null; } },
+    set(key, value) { try { localStorage.setItem(`webwalk.${key}`, value); } catch { /* storage is off; nothing to remember */ } },
+    drop(key) { try { localStorage.removeItem(`webwalk.${key}`); } catch { /* storage is off */ } },
+  };
+
+  async function call(method, path, body) {
+    const res = await fetch(`/api/${path}`, { method, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
+    return data;
+  }
+
+  const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  // An icon button: what it does is its tooltip, and the same words are read out by screen readers.
+  const iconButton = (name, tip, cls = 'ib flat small', more = {}) => {
+    const b = el('button', { className: cls, type: 'button' });
+    b.dataset.icon = name;
+    b.dataset.tip = tip;
+    b.setAttribute('aria-label', more.label || tip);
+    if (more.key) b.dataset.key = keyName(more.key);
+    if (more.side) b.dataset.tipSide = more.side;
+    UI.setIcon(b, name);
+    return b;
+  };
+  const when = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const copy = v => JSON.parse(JSON.stringify(v));
+
+  // ---------- the chat list ----------
+
+  async function loadChats() {
+    chats = await call('GET', 'chats');
+    paintChats();
+  }
+
+  // The server sends them in order: pinned first, then by when each was last opened or written in. So a
+  // feed refreshing itself never reshuffles the list; only you switching chats does.
+  function paintChats() {
+    const list = $('#chats');
+    list.textContent = '';
+    const shown = chats.filter(c => !leaving.has(c.id));
+    const pinned = shown.filter(c => c.pinned), rest = shown.filter(c => !c.pinned);
+    const rows = group => {
+      for (const c of group) {
+        const pick = el('button', { className: 'pick', type: 'button' },
+          el('span', { className: 'name', textContent: c.title, dir: 'auto' }),
+          el('span', { className: 'sub', textContent: `${c.videos} video${c.videos === 1 ? '' : 's'} · ${c.checking ? `checking ${c.checking} more` : `${c.sources} source${c.sources === 1 ? '' : 's'}`}` }));
+        pick.addEventListener('click', () => select(c.id, true));
+        const more = iconButton('more', 'Share, rename, pin or delete', 'ib flat small more', { label: `Options for ${c.title}` });
+        const row = el('div', { className: 'row' }, pick, more);
+        row.dataset.id = c.id;
+        if (chat && chat.id === c.id) row.setAttribute('aria-current', 'true');
+        const open = where => UI.menu(where, [
+          { icon: 'share', label: 'Share', run: () => share(c) },
+          { icon: 'pencil', label: 'Rename', run: () => rename(row, c) },
+          { icon: c.pinned ? 'unpin' : 'pin', label: c.pinned ? 'Unpin' : 'Pin to the top', run: () => setPinned(c, !c.pinned) },
+          { icon: 'trash', label: 'Delete', danger: true, run: () => remove(c) },
+        ]);
+        more.addEventListener('click', () => open(more));
+        row.addEventListener('contextmenu', e => { e.preventDefault(); open({ x: e.clientX, y: e.clientY }); });
+        list.appendChild(row);
+      }
+    };
+    if (pinned.length) { list.appendChild(el('div', { className: 'label', textContent: 'Pinned' })); rows(pinned); list.appendChild(el('div', { className: 'label', textContent: 'Recent' })); }
+    rows(rest);
+    if (!shown.length) list.appendChild(el('div', { className: 'none', textContent: 'No chats yet.' }));
+    else if (pinned.length && !rest.length) list.lastElementChild.remove();   // no "Recent" heading over nothing
+  }
+
+  // Renaming happens in place, in the list.
+  function rename(row, c) {
+    const input = el('input', { className: 'field rename', value: c.title, maxLength: 80, dir: 'auto' });
+    input.setAttribute('aria-label', 'Chat name');
+    row.querySelector('.pick').replaceWith(input);
+    row.querySelector('.more').hidden = true;
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async save => {
+      if (done) return;
+      done = true;
+      const title = input.value.trim();
+      if (save && title && title !== c.title) {
+        try { const fresh = await call('PATCH', `chats/${c.id}`, { title }); if (chat && chat.id === c.id) { chat = fresh; $('#titleInput').value = fresh.title; } }
+        catch (err) { UI.toast(`Could not rename it: ${err.message}`); }
+      }
+      loadChats().catch(() => paintChats());
+    };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  async function setPinned(c, pinned) {
+    try { await call('PATCH', `chats/${c.id}`, { pinned }); await loadChats(); }
+    catch (err) { UI.toast(`Could not ${pinned ? 'pin' : 'unpin'} it: ${err.message}`); }
+  }
+
+  // Deleting takes the chat out of sight at once and off the disk a few seconds later, so a slip can
+  // be taken back. Closing the window in those seconds deletes it for good.
+  function remove(c) {
+    leaving.add(c.id);
+    if (chat && chat.id === c.id) closeChat();
+    else if (playerFeed === c.id) { loadPlayer(''); $('#feed').classList.add('tucked'); nowId = ''; if (dirOpen) paintDir(); }   // it was playing in the corner
+    paintChats();
+    UI.toast(`Deleted "${c.title}"`, {
+      icon: 'undo', tip: 'Undo: bring it back',
+      run: () => { leaving.delete(c.id); paintChats(); },
+      done: async () => { try { await call('DELETE', `chats/${c.id}`); } catch { /* already gone */ } leaving.delete(c.id); loadChats().catch(() => {}); },
+    });
+  }
+  window.addEventListener('pagehide', () => { for (const id of leaving) fetch(`/api/chats/${id}`, { method: 'DELETE', keepalive: true }); });
+
+  // ---------- sharing ----------
+
+  // Sharing copies one line of text that holds the feed's recipe and name, and nothing else of yours.
+  // Where the public page has an address, that line is a link: whoever opens it watches the feed's
+  // first videos in a browser, and can hand it on to Webwalk from there. Without one it is a bare code.
+  async function share(c) {
+    try {
+      const { code: bare, link } = await call('GET', `chats/${c.id}/share`);
+      const code = link || bare;
+      try { await navigator.clipboard.writeText(code); }
+      catch {   // no clipboard access: the old way, through a text box
+        const box = el('textarea', { value: code, style: 'position:fixed;opacity:0' });
+        document.body.appendChild(box); box.select(); const ok = document.execCommand('copy'); box.remove();
+        if (!ok) throw new Error('this window may not use the clipboard');
+      }
+      UI.toast(link ? 'Link copied. Anyone can open it to watch this feed; with Webwalk they can add it as their own.' : 'Share code copied. Anyone with Webwalk can paste it into a new chat to get this feed.', { ms: 7000 });
+    } catch (err) { UI.toast(`Could not share it: ${err.message}`); }
+  }
+
+  // ---------- agreeing to the terms ----------
+  // Asked once, before anything is opened or played: a box that says what is agreed to, with the terms
+  // and the privacy page a press away, and one button. The server keeps the answer in the data folder,
+  // so it is asked again only when the terms have changed in a way that matters. Until then nothing
+  // behind the box can be pressed, no chat is opened and no link from outside is shown. Esc does not
+  // close it: closing the app is the way to say no. The button carries words because it is an agreement.
+  const termsAgreed = (async () => {
+    let state;
+    try { state = await call('GET', 'terms'); } catch { return; }   // the server is not there: the start says so
+    if (state.agreed) return;
+    const box = $('#termsBox');
+    let done = false;
+    await new Promise(go => {
+      box.addEventListener('cancel', e => e.preventDefault());
+      box.addEventListener('close', () => { if (!done) box.showModal(); });   // a second Esc closes a box whatever it says
+      $('#termsYes').addEventListener('click', async () => {
+        $('#termsYes').disabled = true;
+        try { await call('POST', 'terms/agree', {}); }
+        catch (err) { $('#termsYes').disabled = false; UI.toast(`Could not keep that: ${err.message}`); return; }
+        done = true;
+        box.close();
+        go();
+      });
+      box.showModal();
+      $('#termsYes').focus();
+    });
+  })();
+
+  // A pasted share code is somebody else's text. It is shown before anything is added: where it would
+  // read from, and its rules word for word, since those are handed to the AI as written.
+  const SHARE = /webwalk-[A-Za-z0-9_-]{8,}/;
+  let offered = null;
+  async function offerShared(text) {
+    try { offered = await call('POST', 'shared', { code: text }); }
+    catch (err) { UI.toast(`Could not read that share code: ${err.message}`); return false; }
+    const r = offered.recipe;
+    $('#sharedTitle').textContent = offered.title;
+    const list = $('#sharedList');
+    list.textContent = '';
+    const picks = (offered.picks || []).length;
+    if (picks) list.appendChild(el('div', { className: 'starts', textContent: `It starts with ${picks === 1 ? 'the video' : `the ${picks} videos`} whoever shared it had in front, in their order.` }));
+    if (r.sources.length || !picks) list.appendChild(el('h3', { textContent: `It reads from ${r.sources.length} source${r.sources.length === 1 ? '' : 's'}` }));
+    for (const s of r.sources) list.appendChild(el('div', { className: 'item', dir: 'auto' }, el('span', { textContent: KIND[`${s.platform}/${s.how}`] || `${s.platform} ${s.how}` }), s.query));
+    const limits = [r.limits.maxSeconds ? `nothing longer than ${r.limits.maxSeconds} seconds` : '', r.limits.minSeconds ? `nothing shorter than ${r.limits.minSeconds} seconds` : '', r.limits.minViews ? `nothing with fewer than ${r.limits.minViews.toLocaleString('en-US')} views` : '', r.limits.maxAgeMonths ? `nothing older than ${r.limits.maxAgeMonths} months` : '', r.order === 'views' ? 'the most viewed first' : '', r.exclude.length ? `leaves out titles with: ${r.exclude.join(', ')}` : ''].filter(Boolean);
+    if (limits.length) { list.appendChild(el('h3', { textContent: 'Limits' })); list.appendChild(el('div', { className: 'item', textContent: limits.join('; ') })); }
+    if (r.rules.length) {
+      list.appendChild(el('h3', { textContent: `${r.rules.length} rule${r.rules.length === 1 ? '' : 's'}, as written by whoever shared it` }));
+      for (const rule of r.rules) list.appendChild(el('div', { className: 'item', dir: 'auto' }, rule.ask, el('span', { textContent: rule.strength === 'must' ? `Left out when the answer is ${rule.want === 'yes' ? 'no' : 'yes'}` : `Moved ${rule.want === 'yes' ? 'up' : 'down'} when the answer is yes` })));
+    }
+    $('#sharedNote').textContent = `Adding it makes a new chat with ${picks ? (r.sources.length ? 'these videos and this recipe' : 'these videos') : 'this recipe'}. Nothing of the other person's watching, likes or conversation comes with it.`;
+    $('#sharedBox').showModal();
+    $('#sharedYes').focus();
+    return true;
+  }
+  // A link opened in the app from outside (the address webwalk://, see the shell) arrives here. It is
+  // treated exactly like a pasted one: shown first, and added only if the person says so.
+  window.addEventListener('webwalk-link', e => termsAgreed.then(() => { if (!$('#sharedBox').open) offerShared(String(e.detail || '').slice(0, 20000)); }));
+
+  // ---------- a newer version of the app ----------
+  // The app's own program downloads a newer version by itself and installs it when the app is closed.
+  // Once one is ready, a button on the top strip offers to restart into it now. Only the installed,
+  // signed app ever has one to offer; everywhere else the button stays away.
+  const versionShown = v => (/^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.]{1,20})?$/.test(String(v || '')) ? String(v) : '');
+  function offerUpdate(version) {
+    const v = versionShown(version), b = $('#updateBtn');
+    if (!v) return;
+    const words = `Version ${v} is ready. Restart to update`;
+    b.dataset.tip = words;
+    b.setAttribute('aria-label', words);
+    b.hidden = false;
+  }
+  $('#updateBtn').addEventListener('click', async () => {
+    const b = $('#updateBtn');
+    b.disabled = true;
+    const done = await fetch('/api/update', { method: 'POST' }).then(r => r.ok, () => false);
+    // If the restart could not be done, nothing is lost: the version is installed when the app is closed.
+    if (!done) { b.disabled = false; UI.toast('It will be installed when you close Webwalk.'); }
+  });
+  window.addEventListener('webwalk-update', e => offerUpdate(e.detail));
+  if (SHELL) fetch('/api/update').then(r => (r.ok ? r.json() : null)).then(a => { if (a) offerUpdate(a.ready); }).catch(() => { /* no shell, nothing to offer */ });
+  $('#sharedNo').addEventListener('click', () => $('#sharedBox').close());
+  $('#sharedYes').addEventListener('click', async () => {
+    $('#sharedBox').close();
+    if (!offered) return;
+    const blank = chat && !chat.recipe.sources.length && !(chat.messages || []).length ? chat.id : null;   // an empty chat it was pasted into
+    try {
+      const made = await call('POST', 'chats', { title: offered.title, recipe: offered.recipe, picks: offered.picks || [] });
+      if (blank) await call('DELETE', `chats/${blank}`).catch(() => {});
+      await select(made.id, true);
+      showTab('recipe');
+    } catch (err) { UI.toast(`Could not add it: ${err.message}`); }
+    offered = null;
+  });
+
+  // Shows a chat: its feed in the middle, its conversation and recipe on the right. `tapped` is true
+  // when this follows a click, which lets the feed start its first video without another tap.
+  // `keep` leaves the player as it is: it already holds this chat's feed (the small player, on its way
+  // back to full size).
+  async function select(id, tapped, keep) {
+    if (!keep && mini && playerFeed === id) return expandMini();   // its video is playing in the corner: that comes back, at the same moment
+    chat = await call('GET', `chats/${id}`);
+    leaveLib();
+    recipe = copy(chat.recipe);
+    dirty = false;
+    reading = chat.status || '';
+    history.replaceState(null, '', `?${new URLSearchParams({ ...(SHELL ? { shell: '1' } : {}), chat: id })}`);
+    $('#details').hidden = false;
+    $('#deleteChat').hidden = false;
+    $('#shareChat').hidden = false;
+    $('#titleInput').hidden = false;
+    $('#noChat').hidden = true;
+    $('#empty').hidden = true;
+    const feed = $('#feed'), playing = nowId;
+    feed.hidden = false;
+    resetDir();
+    if (keep) nowId = playing;
+    else loadPlayer(id, { chat: id, ...(tapped ? { auto: '1' } : {}) });
+    feedLoaded = true;
+    if (live) live.close();
+    live = new EventSource(`/api/chats/${id}/events`);
+    live.addEventListener('status', e => { reading = JSON.parse(e.data).text || ''; if (chat) chat.status = reading; paintStatus(); });
+    live.addEventListener('thinking', e => { setThinking(JSON.parse(e.data).on); });
+    live.addEventListener('list', () => { reload(); if (dirOpen) loadDir().catch(() => {}); });
+    // The reading or the checking of this feed has ended: the counts settle, the player is left alone.
+    live.addEventListener('counts', () => { reload(); if (dirOpen) loadDir().catch(() => {}); });
+    live.addEventListener('message', () => reload());
+    setThinking(chat.thinking);
+    paint(true);
+    // Opening a chat yourself is what moves it to the top of the list.
+    if (tapped) await call('PATCH', `chats/${id}`, { opened: true }).catch(() => {});
+    loadChats();
+  }
+
+  function closeChat() {
+    if (live) live.close();
+    leaveLib();
+    chat = null;
+    setThinking(false);
+    history.replaceState(null, '', SHELL ? '?shell=1' : location.pathname);
+    $('#details').hidden = true;
+    $('#deleteChat').hidden = true;
+    $('#shareChat').hidden = true;
+    $('#titleInput').hidden = true;
+    $('#noChat').hidden = false;
+    resetDir();
+    $('#feed').hidden = true;
+    loadPlayer('');
+    $('#empty').hidden = false;
+  }
+
+  // Fetches the selected chat again (after the server changed it). Hand edits to the recipe that are
+  // not saved yet are left alone.
+  async function reload() {
+    if (!chat) return;
+    const id = chat.id;
+    let fresh;
+    try { fresh = await call('GET', `chats/${id}`); } catch { return; }
+    if (!chat || chat.id !== id) return;   // another chat was picked meanwhile
+    chat = fresh;
+    if (!dirty) recipe = copy(chat.recipe);
+    setThinking(chat.thinking);
+    paint(false);
+    loadChats();
+  }
+
+  // ---------- the right panel ----------
+
+  function paint(first) {
+    if (first || document.activeElement !== $('#titleInput')) $('#titleInput').value = chat.title;
+    paintMessages(first);
+    if (first || !dirty) paintRecipe();
+    paintUndo();
+    paintLog();
+    paintStatus();
+  }
+
+  function paintStatus() {
+    const text = reading || (chat && chat.status) || (chat && chat.busy ? 'Working on the list…' : '');
+    $('#status').textContent = text;
+    const secs = thinkingSince ? Math.round((Date.now() - thinkingSince) / 1000) : 0;
+    $('#talkStatus').textContent = thinkingSince ? `Thinking… ${secs} s` : text;
+  }
+
+  function setThinking(on) {
+    if (on && !thinkingSince) thinkingSince = Date.now();
+    if (!on) thinkingSince = 0;
+    clearInterval(ticker);
+    if (thinkingSince) ticker = setInterval(paintStatus, 1000);
+    paintStatus();
+  }
+
+  function paintMessages(jump) {
+    const box = $('#messages');
+    const nearEnd = jump || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.textContent = '';
+    const messages = chat.messages || [];
+    if (!messages.length) {
+      const starter = el('div', { className: 'starter' }, el('div', { textContent: chat.recipe.sources.length ? 'Tell it what to change about this feed.' : 'What do you want to watch? For example:' }));
+      const pasteHint = chat.recipe.sources.length ? null : el('div', { className: 'hint', textContent: 'Got a link or a share code from someone? Paste it in the box below.' });
+      if (!chat.recipe.sources.length) {
+        for (const text of STARTERS) {
+          const b = el('button', { className: 'pill', type: 'button', textContent: text });
+          b.addEventListener('click', () => { $('#say').value = text; grow(); $('#say').focus(); });
+          starter.appendChild(b);
+        }
+      }
+      if (pasteHint) starter.appendChild(pasteHint);
+      box.appendChild(starter);
+    }
+    // What was said last by the person or the chat (the app's own notes apart).
+    const lastSaid = [...messages].reverse().find(m => m.role !== 'note') || null;
+    for (const m of messages) {
+      if (m.role === 'director' && m.auto) box.appendChild(el('div', { className: 'byItself', textContent: 'By itself' }));
+      if (m.role === 'director' && m.scout) box.appendChild(el('div', { className: 'byItself', textContent: 'From a web search' }));
+      const bubble = el('div', { className: `msg ${m.role}${m.problem ? ' problem' : ''}${m.ask ? ' question' : ''}`, textContent: m.text, dir: 'auto' });
+      if (m.ask) {
+        // A question the app asked about this feed. Its answers are pressed, not typed; once one is
+        // chosen it is said under the question, and a question the person walked past says nothing more.
+        const chosen = (m.ask.options || []).find(o => o.id === m.ask.answered);
+        if (chosen) bubble.appendChild(el('span', { className: 'chose', textContent: `You chose: ${chosen.label}` }));
+        else if (!m.ask.answered) {
+          const row = el('div', { className: 'answers' });
+          for (const o of m.ask.options || []) {
+            const b = el('button', { className: 'pill', type: 'button', textContent: o.label });
+            b.dataset.tip = o.tip || o.label;
+            b.addEventListener('click', async () => {
+              for (const other of row.children) other.disabled = true;
+              try { chat = await call('POST', `chats/${chat.id}/answers`, { message: m.id, option: o.id }); setThinking(chat.thinking); paintMessages(true); }
+              catch (err) { UI.toast(`Could not take that answer: ${err.message}`); reload(); }
+            });
+            row.appendChild(b);
+          }
+          bubble.appendChild(row);
+        }
+      }
+      // A note about ChatGPT's usage limit carries the way to ChatGPT's settings, as OpenAI asks.
+      if (m.usage) bubble.append(el('br'), el('a', { className: 'usage', href: USAGE, target: '_blank', rel: 'noreferrer', textContent: 'Manage usage' }));
+      if (m.window && SITE[m.window]) {
+        // The one button that keeps its words: what it opens matters, and its text turns into what happened.
+        const label = el('span', { textContent: `Open a ${SITE[m.window]} window` });
+        const open = el('button', { className: 'pill', type: 'button' }, UI.icon('window'), label);
+        open.addEventListener('click', async () => {
+          open.disabled = true;
+          try { await call('POST', 'window', { platform: m.window }); label.textContent = 'Window opened. Close it when you are done.'; }
+          catch (err) { open.disabled = false; label.textContent = `Could not open it (${err.message}). Try again`; }
+        });
+        bubble.appendChild(open);
+      }
+      box.appendChild(bubble);
+      if (m.role !== 'director') continue;
+      const took = m.ms ? el('span', { className: 'took', textContent: `${(m.ms / 1000).toFixed(1)} s` }) : '';
+      if (m.summary) {
+        const line = el('div', { className: 'changed' }, el('span', { className: 'what' }, `Changed: ${m.summary}`, took ? ' · ' : '', took));
+        if (chat.undo && chat.undo.id === m.change) {
+          const undo = iconButton('undo', 'Undo this change');
+          undo.addEventListener('click', undoLast);
+          line.appendChild(undo);
+        }
+        box.appendChild(line);
+      } else if (took) {
+        box.appendChild(el('div', { className: 'changed' }, took));
+      }
+      // The next steps the chat offers, under its latest answer only: a press sends the words the
+      // button stands for (its tooltip shows them) as the person's own message.
+      if ((m.offers || []).length && m === lastSaid) {
+        const row = el('div', { className: 'offers' });
+        for (const o of m.offers) {
+          const b = el('button', { className: 'pill', type: 'button', textContent: o.label, dir: 'auto' });
+          b.dataset.tip = `Sends: ${o.say}`;
+          b.addEventListener('click', () => { for (const other of row.children) other.disabled = true; sendMessage(o.say); });
+          row.appendChild(b);
+        }
+        box.appendChild(row);
+      }
+    }
+    if (nearEnd) box.scrollTop = box.scrollHeight;
+  }
+
+  function paintSave() {
+    const b = $('#saveRecipe');
+    const dot = b.querySelector('.dot');
+    if (dirty && !dot) b.appendChild(el('span', { className: 'dot' }));
+    if (!dirty && dot) dot.remove();
+    b.dataset.tip = dirty ? 'Save your changes and rebuild the list' : 'Save and rebuild the list';
+  }
+
+  function paintRecipe() {
+    const list = $('#sources');
+    list.textContent = '';
+    const notes = new Map((chat.sourceNotes || []).map(n => [n.key, n]));
+    $('#autoBox').checked = chat.auto !== false;
+    recipe.sources.forEach((s, i) => {
+      const state = notes.get(`${s.platform}/${s.how}/${String(s.query).toLowerCase().replace(/^[#@]/, '').trim()}`);
+      const kind = KIND[`${s.platform}/${s.how}`] || `${s.platform} ${s.how}`;
+      const remove = iconButton('close', 'Remove this source', 'ib flat small', { label: `Remove ${kind} ${s.query}` });
+      remove.addEventListener('click', () => { recipe.sources.splice(i, 1); dirty = true; paintRecipe(); });
+      list.appendChild(el('li', {}, el('span', { className: 'what' }, el('span', { className: 'kind', textContent: kind }), s.query,
+        el('span', { className: `state${state && state.bad ? ' bad' : ''}`, textContent: state ? state.text : 'Not saved yet' })), remove));
+    });
+    if (!recipe.sources.length) list.appendChild(el('li', { className: 'dim', textContent: 'No sources yet. Ask in the Chat tab, or add one below.' }));
+    $('#maxSeconds').value = recipe.limits.maxSeconds || '';
+    $('#minViews').value = recipe.limits.minViews || '';
+    $('#maxAgeMonths').value = recipe.limits.maxAgeMonths || '';
+    $('#orderViews').checked = recipe.order === 'views';
+    $('#exclude').value = (recipe.exclude || []).join(', ');
+    paintSave();
+
+    const rules = $('#rules');
+    rules.textContent = '';
+    (recipe.rules || []).forEach((r, i) => {
+      const does = r.strength === 'must' ? `Left out when the answer is ${r.want === 'yes' ? 'no' : 'yes'}` : `Moved ${r.want === 'yes' ? 'up' : 'down'} when the answer is yes`;
+      const remove = iconButton('close', 'Remove this rule', 'ib flat small', { label: `Remove the rule ${r.name}` });
+      remove.addEventListener('click', () => { recipe.rules.splice(i, 1); dirty = true; paintRecipe(); });
+      rules.appendChild(el('li', {}, el('span', { className: 'what' }, el('span', { textContent: r.name, dir: 'auto' }), el('span', { className: 'ask', textContent: r.ask, dir: 'auto' }), el('span', { className: 'does', textContent: does })), remove));
+    });
+    if (!(recipe.rules || []).length) rules.appendChild(el('li', { className: 'dim', textContent: 'No rules yet. Try telling the chat "no compilations" or "only English".' }));
+  }
+
+  function paintUndo() {
+    const box = $('#undoBox');
+    box.hidden = !chat.undo;
+    box.textContent = '';
+    if (!chat.undo) return;
+    const undo = iconButton('undo', 'Undo this change');
+    undo.addEventListener('click', undoLast);
+    box.append(el('span', { className: 'what', textContent: `Last change (${chat.undo.by === 'director' ? 'by the chat' : 'by you'}): ${chat.undo.summary}` }), undo);
+  }
+
+  function paintLog() {
+    const list = $('#log');
+    list.textContent = '';
+    for (const entry of [...(chat.log || [])].reverse()) list.appendChild(el('li', {}, el('time', { textContent: when(entry.at) }), entry.text));
+  }
+
+  async function undoLast() {
+    try {
+      chat = await call('POST', `chats/${chat.id}/undo`);
+      recipe = copy(chat.recipe);
+      dirty = false;
+      paint(false);
+    } catch (err) { $('#talkStatus').textContent = $('#status').textContent = `Could not undo: ${err.message}`; }
+  }
+
+  function addSource() {
+    const [platform, how] = $('#kind').value.split('/');
+    const query = $('#query').value.trim();
+    if (!query) { $('#query').focus(); return; }
+    recipe.sources.push({ platform, how, query });
+    dirty = true;
+    $('#query').value = '';
+    paintRecipe();
+  }
+
+  const readForm = () => {
+    const number = id => (Number($(id).value) > 0 ? Number($(id).value) : null);
+    recipe.limits.maxSeconds = number('#maxSeconds');
+    recipe.limits.minViews = number('#minViews');
+    recipe.limits.maxAgeMonths = number('#maxAgeMonths');
+    recipe.order = $('#orderViews').checked ? 'views' : null;
+    recipe.exclude = $('#exclude').value.split(',').map(w => w.trim()).filter(Boolean);
+  };
+
+  $('#kind').addEventListener('change', () => { $('#query').placeholder = HINT[$('#kind').value]; });
+  $('#addSource').addEventListener('click', addSource);
+  $('#query').addEventListener('keydown', e => { if (e.key === 'Enter') addSource(); });
+  for (const id of ['#maxSeconds', '#minViews', '#maxAgeMonths', '#orderViews', '#exclude']) $(id).addEventListener('input', () => { dirty = true; paintSave(); });
+
+  $('#saveRecipe').addEventListener('click', async () => {
+    if ($('#query').value.trim()) addSource();   // words typed but not added yet are meant too
+    readForm();
+    try {
+      chat = await call('PUT', `chats/${chat.id}/recipe`, { recipe });
+      recipe = copy(chat.recipe);
+      dirty = false;
+      paint(false);
+      $('#status').textContent = 'Saved. Building the list…';
+    } catch (err) { $('#status').textContent = `Could not save: ${err.message}`; }
+  });
+
+  $('#refresh').addEventListener('click', async () => {
+    try { await call('POST', `chats/${chat.id}/refresh`); $('#status').textContent = 'Reading sources…'; } catch (err) { $('#status').textContent = `Could not start: ${err.message}`; }
+  });
+
+  $('#autoBox').addEventListener('change', async () => {
+    try { chat = await call('PATCH', `chats/${chat.id}`, { auto: $('#autoBox').checked }); paintLog(); }
+    catch (err) { $('#autoBox').checked = !$('#autoBox').checked; $('#status').textContent = `Could not change that: ${err.message}`; }
+  });
+
+  $('#titleInput').addEventListener('change', async () => {
+    const title = $('#titleInput').value.trim();
+    if (!title) { $('#titleInput').value = chat.title; return; }
+    chat = await call('PATCH', `chats/${chat.id}`, { title });
+    loadChats();
+  });
+  $('#titleInput').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); else if (e.key === 'Escape') { e.target.value = chat.title; e.target.blur(); } });
+
+  // ---------- talking ----------
+
+  // The conversation stays at its newest line when the room for it changes (the card above growing,
+  // the box below growing), unless the reader has scrolled up to look at something older.
+  let pinnedToEnd = true;
+  $('#messages').addEventListener('scroll', () => { const b = $('#messages'); pinnedToEnd = b.scrollHeight - b.scrollTop - b.clientHeight < 80; });
+  new ResizeObserver(() => { if (pinnedToEnd) $('#messages').scrollTop = $('#messages').scrollHeight; }).observe($('#messages'));
+
+  const grow = () => { const t = $('#say'); t.style.height = 'auto'; t.style.height = `${Math.min(140, t.scrollHeight + 2)}px`; };
+
+  // Sends what is in the box, or `offered`: the words of a next step the chat offered, when its
+  // button is pressed (what is being typed in the box is then left as it is).
+  async function sendMessage(offered) {
+    const typed = typeof offered !== 'string';
+    const text = (typed ? $('#say').value : offered).trim();
+    if (!text || !chat) return;
+    // A share code is not something to say to the AI: it is opened and shown instead.
+    if (typed && SHARE.test(text)) { if (await offerShared(text)) { $('#say').value = ''; grow(); } return; }
+    if (typed) { $('#say').value = ''; grow(); }
+    try {
+      chat = await call('POST', `chats/${chat.id}/messages`, { text });
+      setThinking(chat.thinking);
+      paintMessages(true);
+    } catch (err) {
+      if (typed) { $('#say').value = text; grow(); }   // nothing is lost: the words go back in the box
+      else paintMessages(false);
+      $('#talkStatus').textContent = `Could not send: ${err.message}`;
+    }
+  }
+  $('#composer').addEventListener('submit', e => { e.preventDefault(); sendMessage(); });
+  $('#say').addEventListener('input', grow);
+  $('#say').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+  });
+
+  // The two tabs. Which one was open is remembered for next time.
+  function showTab(name) {
+    const talk = name !== 'recipe';
+    $('#talkPane').hidden = !talk;
+    $('#recipePane').hidden = talk;
+    $('#tabTalk').setAttribute('aria-selected', String(talk));
+    $('#tabRecipe').setAttribute('aria-selected', String(!talk));
+    store.set('tab', talk ? 'talk' : 'recipe');
+    if (talk) { const box = $('#messages'); box.scrollTop = box.scrollHeight; }
+  }
+  $('#tabTalk').addEventListener('click', () => showTab('talk'));
+  $('#tabRecipe').addEventListener('click', () => showTab('recipe'));
+
+  async function newChat() {
+    try {
+      const made = await call('POST', 'chats', { title: 'New chat' });
+      await select(made.id, true);
+      if (document.body.classList.contains('no-right')) fold('right', false);
+      showTab('talk');
+      $('#say').focus();
+    } catch (err) { UI.toast(`Could not start a chat: ${err.message}`); }
+  }
+  for (const id of ['#newChat', '#newChatRail', '#newChatBig']) $(id).addEventListener('click', newChat);
+
+  // The starter feeds on the empty screen.
+  for (const feed of STARTER_FEEDS) {
+    const b = el('button', { className: 'pill', type: 'button', textContent: feed.title });
+    b.dataset.tip = `Start a feed from: ${feed.recipe.sources.map(s => `${KIND[`${s.platform}/${s.how}`]} "${s.query}"`).join(', ')}`;
+    b.addEventListener('click', async () => {
+      try { const made = await call('POST', 'chats', feed); await select(made.id, true); }
+      catch (err) { UI.toast(`Could not start it: ${err.message}`); }
+    });
+    $('#starters').appendChild(b);
+  }
+
+  // The chat needs an AI of the person's own to answer it. There are two ways in: signing in with
+  // ChatGPT, which uses their ChatGPT plan, and Claude Code installed on this computer. The server says
+  // who answers and what is in the way. When nobody can, it is said where the message box is, with what
+  // to do, instead of letting a message fail later; when somebody does, a line under the message box
+  // says who, because it is the person's plan that pays.
+  const USAGE = 'https://chatgpt.com/settings/usage';   // where ChatGPT shows and limits what apps use
+  $('#planUsage').href = $('#planBoxUsage').href = USAGE;
+  const gptButton = small => { const b = el('button', { className: `gpt${small ? ' small' : ''}`, type: 'button', textContent: 'Continue with ChatGPT' }); b.addEventListener('click', () => continueWithChatGPT(b)); return b; };
+  // How the last try at signing in ended, in words. Nothing is said about one the person stopped.
+  const ENDED = {
+    refused: 'Nothing was allowed at ChatGPT, so Webwalk is not signed in. ',
+    noplan: 'You signed in, but Webwalk was not allowed to use your ChatGPT plan. ',
+    other: 'That was another ChatGPT account than the one Webwalk was registered with. Press the button once more to register with it. ',
+    timeout: 'Nobody came back from the browser in ten minutes. ',
+    unclear: 'The sign-in did not work. ',
+    later: 'OpenAI could not be reached to finish the sign-in. ',
+  };
+  let modelWatch = 0, modelState = null, welcomeSeen = false;
+  async function checkModel(fresh) {
+    let state;
+    try { state = await call('GET', `model${fresh ? '?fresh=1' : ''}`); } catch { return; }
+    modelState = state;
+    const gpt = state.chatgpt || {}, claude = state.claude || {};
+    const box = $('#modelText');
+    box.textContent = '';
+    // What Claude Code needs, by what is in its way: the command that signs it in (shown as one), or
+    // where it is had. `first` is true when the words begin a sentence.
+    const claudeNeeds = first => {
+      if (claude.problem === 'signin') {
+        const said = String(claude.signin || '').match(/^(.*)"([^"]+)"$/);
+        return [...(said ? [first ? said[1] : said[1].replace(/^I/, 'i'), el('code', { textContent: said[2] })] : [first ? 'Sign in to it' : 'sign in to it']), ', then check again.'];
+      }
+      const at = /^https:\/\//.test(claude.get || '') ? claude.get : 'https://claude.com/claude-code';
+      return [el('a', { href: at, target: '_blank', rel: 'noreferrer', textContent: first ? 'Get Claude Code' : 'get Claude Code' }), ', sign in to it, then check again.'];
+    };
+    // The other way in, said after the button.
+    const claudeWay = () => [claude.problem === 'signin' ? 'The other way is Claude Code, which is on this computer but not signed in: ' : 'The other way is Claude Code: ', ...claudeNeeds(false)];
+    let note = true;
+    if (gpt.pending) {
+      box.append('Waiting for you to sign in to ChatGPT in your browser. Webwalk goes on by itself when you are back. ',
+        ...(/^https?:\/\//.test(gpt.url || '') ? ['If no page opened: ', el('a', { href: gpt.url, target: '_blank', rel: 'noreferrer', textContent: 'open the sign-in page' }), '.'] : []));
+    } else if (state.ok) {
+      note = false;
+    } else if (state.settled === 'claude') {
+      // A setting says Claude Code and nothing else.
+      if (state.problem === 'signin') box.append('Claude Code is on this computer but not signed in, so the chat cannot answer. ', ...claudeNeeds(true));
+      else box.append('The chat is set to run on Claude Code, which is not on this computer yet. Your feeds and the starter feeds still play. ', ...claudeNeeds(true));
+    } else {
+      const ended = gpt.last && !gpt.last.ok ? ENDED[gpt.last.problem] || '' : '';
+      box.append(ended || (state.problem === 'noplan' ? ENDED.noplan : 'The chat needs an AI of your own to answer it. Your feeds and the starter feeds still play. '),
+        gptButton(false), el('span', { className: 'other' }, state.problem === 'noplan' ? 'It asks again for the use of your plan. ' : 'It uses your own ChatGPT plan. ', ...(state.settled === 'chatgpt' ? [] : claudeWay())));
+    }
+    $('#modelNote').hidden = !note;
+    $('#modelAgain').hidden = !!gpt.pending;
+    $('#modelCancel').hidden = !gpt.pending;
+
+    // Under the message box: who answers. With ChatGPT, OpenAI asks for these words and this link.
+    const by = state.ok ? state.program : '';
+    $('#planLine').hidden = !by;
+    $('#planWho').textContent = by === 'chatgpt' ? 'Using ChatGPT plan' : by === 'claude' ? 'Using Claude Code' : '';
+    $('#planUsage').hidden = $('#planMenu').hidden = by !== 'chatgpt';
+    $('#planSwitch').hidden = !(by === 'claude' && state.settled !== 'claude' && !gpt.pending);
+    $('#planMenu').dataset.tip = gpt.email ? `ChatGPT account: ${gpt.email}` : 'ChatGPT account';
+    // Said once, the first time the plan is in use.
+    if (by === 'chatgpt' && gpt.welcome && !welcomeSeen && !$('#planBox').open && !$('#termsBox').open) $('#planBox').showModal();
+
+    // While a sign-in is waiting in the browser, the server is asked again every second and a half.
+    clearTimeout(modelWatch);
+    if (gpt.pending) modelWatch = setTimeout(() => checkModel(false), 1500);
+  }
+  // Starts a sign-in and opens OpenAI's page for it. In the app that page opens in the person's own
+  // browser; signing in there is theirs to do, and nothing of it passes through this window.
+  async function continueWithChatGPT(button) {
+    button.disabled = true;
+    try {
+      const started = await call('POST', 'chatgpt/signin');
+      if (/^https?:\/\//.test(started.url || '')) window.open(started.url, '_blank', 'noopener,noreferrer');
+    } catch (err) { UI.toast(`Could not start the sign-in: ${err.message}`); }
+    button.disabled = false;
+    checkModel(false);
+  }
+  $('#planSwitch').addEventListener('click', () => continueWithChatGPT($('#planSwitch')));
+  $('#modelCancel').addEventListener('click', async () => { try { await call('POST', 'chatgpt/cancel'); } catch { /* it ends by itself */ } checkModel(false); });
+  $('#planMenu').addEventListener('click', () => UI.menu($('#planMenu'), [
+    { icon: 'signout', label: `Sign out of ChatGPT${modelState && modelState.chatgpt && modelState.chatgpt.email ? ` (${modelState.chatgpt.email})` : ''}`, run: async () => {
+      try {
+        const out = await call('POST', 'chatgpt/signout');
+        UI.toast(out.revoked === false ? 'Signed out here. OpenAI did not confirm it: you can also disconnect Webwalk in ChatGPT\'s settings.' : 'Signed out of ChatGPT. Webwalk no longer uses your plan.');
+      } catch (err) { UI.toast(`Could not sign out: ${err.message}`); }
+      checkModel(true);
+    } },
+  ]));
+  $('#planGot').addEventListener('click', () => $('#planBox').close());
+  $('#planBox').addEventListener('close', () => { welcomeSeen = true; call('POST', 'chatgpt/welcomed').catch(() => {}); });
+  $('#modelAgain').addEventListener('click', () => checkModel(true));
+  checkModel(false);
+  // Coming back from the browser to the app is the moment to look again.
+  window.addEventListener('focus', () => { if (modelState && (!modelState.ok || (modelState.chatgpt && modelState.chatgpt.pending))) checkModel(false); });
+
+  $('#deleteChat').addEventListener('click', () => { if (chat) remove({ id: chat.id, title: chat.title }); });
+  $('#shareChat').addEventListener('click', () => { if (chat) share(chat); });
+
+  // The feed tells us what it is showing and why that video is in the list, and passes on the keys
+  // that belong to this window when they were pressed while the video had the keyboard.
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || !e.data) return;
+    if (e.data.type === 'feed-key') { shortcut(e.data.key, e.data.ctrl); return; }
+    if (e.data.type === 'feed-library') { loadLibrary().catch(() => {}); return; }
+    if (e.data.type === 'feed-missing') { loadFeedAt(String(e.data.id)); return; }   // the feed does not hold the video that was picked
+    if (e.data.type === 'feed-directory') { showDir(true); return; }
+    if (e.data.type === 'feed-expand') { expandMini(); return; }
+    if (e.data.type === 'feed-mini-close') { closeMini(); return; }
+    if (e.data.type !== 'feed-now') return;
+    const was = nowId;
+    nowId = String(e.data.id);   // what is playing is said on the player itself; here it is only remembered for the directory
+    nowStarted = !!e.data.started;
+    if (dirOpen && was !== nowId) markLast();   // the small player went on to its next video
+  });
+
+  // ---------- the Library ----------
+
+  // Three lists that are the same whatever chat is open: what was saved, what was liked, and what was
+  // watched. Each is listed under the chats. Opening one shows its videos as a directory (below);
+  // picking one there plays the list from that video, like any feed.
+  let lib = null;          // the open list: { name, title, id }
+  let libLists = [];       // the three, with how many videos each holds
+  const libLeaving = new Set();   // "list/video" taken off a moment ago, which can still be put back ("list/*": all of it)
+  const LIB_ICON = { saved: 'bookmark', liked: 'like', history: 'history' };
+  const LIB_TITLE = { saved: 'Saved', liked: 'Liked', history: 'History' };
+  const LIB_NOTE = {
+    saved: 'Saving a video does not change any feed.',
+    liked: 'Everything you liked, in any chat. Taking a video off this list leaves the chat it was liked in as it is.',
+    history: 'Videos you watched for three seconds or more. The list is kept on this computer only.',
+  };
+  const LIB_EMPTY = {
+    saved: 'Nothing saved yet. The bookmark button beside a video, or the S key, saves it.',
+    liked: 'Nothing liked yet.',
+    history: 'Nothing watched yet.',
+  };
+  const gone = (name, id) => libLeaving.has(`${name}/${id}`) || libLeaving.has(`${name}/*`);
+
+  async function loadLibrary() {
+    libLists = (await call('GET', 'library')).lists;
+    paintLibrary();
+  }
+  function paintLibrary() {
+    const box = $('#libLists');
+    box.textContent = '';
+    for (const l of libLists) {
+      const b = el('button', { type: 'button' }, UI.icon(LIB_ICON[l.name]), el('span', { className: 'name', textContent: l.title }), el('span', { className: 'n', textContent: l.count ? String(l.count) : '' }));
+      if (lib && lib.name === l.name) b.setAttribute('aria-current', 'true');
+      b.addEventListener('click', () => openLib(l.name));
+      box.appendChild(b);
+    }
+  }
+
+  // A video that is on when a list is opened is not stopped: it goes on in the small player, whatever
+  // feed it belongs to, until a video of the list is picked. `keep` is for the way back from there to a
+  // list's own player: the player already holds the list and is left as it is.
+  async function openLib(name, keep) {
+    const id = `lib_${name}`;
+    let fresh;
+    try { fresh = await call('GET', `chats/${id}/directory`); } catch (err) { UI.toast(`Could not open it: ${err.message}`); return; }
+    if (live) live.close();
+    const feed = $('#feed'), playing = nowId;
+    const carry = keep || mini || (!!playerFeed && nowStarted && !feed.hidden && !feed.classList.contains('tucked'));
+    chat = null;
+    setThinking(false);
+    lib = { name, title: LIB_TITLE[name], id };
+    history.replaceState(null, '', `?${new URLSearchParams({ ...(SHELL ? { shell: '1' } : {}), lib: name })}`);
+    document.body.classList.add('lib');
+    $('#details').hidden = true;
+    $('#empty').hidden = true;
+    // The list opens on its directory. Nothing of it plays until a video is picked.
+    resetDir();
+    feed.hidden = false;
+    if (carry) { nowId = playing; feedLoaded = playerFeed === id; }
+    else { loadPlayer(''); feed.classList.add('tucked'); }
+    dirData = fresh;
+    dirOpen = true;
+    $('#dir').hidden = false;
+    paintDir();
+    if (carry && !keep && !mini) toCorner(true);
+    live = new EventSource(`/api/chats/${id}/events`);
+    live.addEventListener('list', () => { loadDir().catch(() => {}); loadLibrary().catch(() => {}); });
+    paintChats();
+    paintLibrary();
+    loadLibrary().catch(() => {});
+  }
+  function leaveLib() {
+    if (!lib) return;
+    lib = null;
+    document.body.classList.remove('lib');
+    paintLibrary();
+  }
+
+  // Taking a video off a list, or emptying the history: out of sight at once, and done for good a few
+  // seconds later, so a slip can be taken back.
+  function takeLater(name, mark, said) {
+    libLeaving.add(mark);
+    if (lib && lib.name === name) paintDir();
+    UI.toast(said, {
+      icon: 'undo', tip: 'Undo: put it back',
+      run: () => { libLeaving.delete(mark); if (lib && lib.name === name) paintDir(); },
+      done: async () => {
+        const id = mark.slice(name.length + 1);
+        try { await call('DELETE', `library/${name}${id === '*' ? '' : `?id=${encodeURIComponent(id)}`}`); } catch { /* already gone */ }
+        libLeaving.delete(mark);
+        if (id === '*' && playerFeed === `lib_${name}`) { loadPlayer(''); $('#feed').classList.add('tucked'); feedLoaded = false; nowId = ''; }   // nothing of it is left to go back to
+        if (lib && lib.name === name) loadDir().catch(() => {});
+        loadLibrary().catch(() => {});
+      },
+    });
+  }
+  $('#clearLib').addEventListener('click', () => { if (lib && lib.name === 'history') takeLater('history', 'history/*', 'History cleared'); });
+  window.addEventListener('pagehide', () => {
+    for (const mark of libLeaving) {
+      const name = mark.split('/')[0], id = mark.slice(name.length + 1);
+      fetch(`/api/library/${name}${id === '*' ? '' : `?id=${encodeURIComponent(id)}`}`, { method: 'DELETE', keepalive: true });
+    }
+  });
+
+  // ---------- the directory: a feed's videos at a glance ----------
+
+  // Any feed can be looked at as a grid (or a list) of its videos, each with a picture and the short
+  // facts about it. A chat's feed opens on the player, as always, and the grid button there (or G)
+  // brings this up. A video that is on plays on meanwhile: the player shrinks into the bottom right
+  // corner and stays there as the small player, and the tile of its video is marked as the last one
+  // played. A Library list opens here to begin with. Picking a tile makes the player grow out of it
+  // and play the feed from that video; from there everything is as it always was. The small player
+  // can also be over a feed that is not its own (a chat's video, over a Library list): then a click on
+  // it opens its own feed again around it.
+  let dirOpen = false;       // the directory is what is showing in the middle
+  let dirData = null;        // { title, current, items } as the server last sent it
+  let feedLoaded = false;    // the player holds this feed (false for a list nobody has played from yet)
+  let nowId = '';            // the video the player is showing, or showed last
+  let dirMoving = false;     // the player is on its way into or out of a tile, or the corner
+  let playerFeed = '';       // the feed the player holds, open or not: a chat's id or lib_…, '' for none
+  let nowStarted = false;    // the player has started a video (before that there is nothing to keep playing)
+  let mini = false;          // the player is the small one in the corner
+  const openId = () => (chat ? chat.id : lib ? lib.id : null);
+  const lastId = () => (feedLoaded ? nowId : '') || (dirData && dirData.current) || '';   // (a small player holding another feed marks nothing here)
+  const tellFeed = what => { const feed = $('#feed'); if (feed.contentWindow) feed.contentWindow.postMessage(what, location.origin); };
+  // Gives the player a feed to hold, or none: whatever it was playing is gone.
+  function loadPlayer(feedId, query) {
+    setMini(false);
+    playerFeed = feedId;
+    nowStarted = false;
+    $('#feed').src = feedId ? `index.html?${new URLSearchParams({ ...query, ...(SHELL ? { shell: '1' } : {}) })}` : 'about:blank';
+  }
+  function setMini(on) {
+    mini = on;
+    $('#feed').classList.toggle('mini', on);
+    document.body.classList.toggle('mini-on', on);
+    tellFeed({ type: 'feed-mini', on });
+  }
+  // The mouse has left the small player: its buttons go (the page inside is not always told by itself).
+  $('#feed').addEventListener('mouseleave', () => { if (mini) tellFeed({ type: 'feed-mini-out' }); });
+  // The tile marked as the last one played follows the player.
+  function markLast() { const last = lastId(); for (const t of $('#dirItems').children) t.classList.toggle('last', t.dataset.id === last); }
+
+  function resetDir() {
+    dirOpen = false; dirData = null; feedLoaded = false; nowId = ''; dirMoving = false;
+    $('#dir').hidden = true;
+    const feed = $('#feed');
+    feed.classList.remove('tucked');
+    feed.style.transition = feed.style.transform = feed.style.clipPath = '';
+  }
+
+  // 1,069,959 as "1.1M"; a date as "3 weeks ago"; 587 seconds as "9:47".
+  function brief(n) {
+    let x = n, i = 0;
+    while (x >= 999.5 && i < 3) { x /= 1000; i++; }
+    return (i === 0 ? String(n) : String(x >= 100 ? Math.round(x) : Math.round(x * 10) / 10)) + ['', 'K', 'M', 'B'][i];
+  }
+  function ago(date) {
+    const days = Math.floor((Date.now() - Date.parse(date)) / 864e5);
+    if (!(days >= 0)) return '';
+    const say = (n, word) => `${n} ${word}${n === 1 ? '' : 's'} ago`;
+    return days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 14 ? say(days, 'day') : days < 60 ? say(Math.floor(days / 7), 'week')
+      : days < 730 ? say(Math.floor(days / 30.44), 'month') : say(Math.floor(days / 365.25), 'year');
+  }
+  const clock = secs => { const h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60, sec = String(secs % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`; };
+
+  async function loadDir() {
+    const id = openId();
+    if (!id) return;
+    const fresh = await call('GET', `chats/${id}/directory`);
+    if (openId() !== id) return;   // something else was opened meanwhile
+    dirData = fresh;
+    if (dirOpen) paintDir();
+  }
+
+  function paintDir() {
+    const box = $('#dirItems'), list = store.get('dir.view') === 'list';
+    const items = dirData.items.filter(i => !lib || !gone(lib.name, i.id));
+    $('#dirTitle').textContent = dirData.title;
+    const checking = lib ? 0 : items.filter(i => i.checking).length, counted = items.length - checking;
+    $('#dirCount').textContent = items.length ? `${counted} video${counted === 1 ? '' : 's'}${checking ? ` · checking ${checking} more` : ''}` : '';
+    box.className = list ? 'list' : '';
+    UI.setIcon($('#dirView'), list ? 'grid' : 'list');
+    $('#dirView').dataset.tip = list ? 'Show as a grid' : 'Show as a list';
+    $('#dirView').setAttribute('aria-label', $('#dirView').dataset.tip);
+    $('#dirView').hidden = !items.length;
+    $('#clearLib').hidden = !lib || lib.name !== 'history' || !items.length;
+    $('#dirBack').hidden = !(feedLoaded && nowId);
+    const last = lastId();
+    box.textContent = '';
+    for (const i of items) {
+      const site = SITE[i.platform] || 'Video', mark = SITE[i.platform] ? i.platform : 'play';
+      const thumb = el('span', { className: 'thumb' }, el('span', { className: 'ph' }, UI.icon(mark)));
+      if (i.thumb) {
+        const img = el('img', { alt: '', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+        img.addEventListener('error', () => img.remove());   // the picture's address stopped working: the platform's mark stays
+        img.src = i.thumb;
+        thumb.appendChild(img);
+      }
+      if (typeof i.seconds === 'number' && i.seconds > 0) thumb.appendChild(el('span', { className: 'len', textContent: clock(i.seconds) }));
+      thumb.appendChild(el('span', { className: 'lastmark', textContent: 'Last played' }));
+      const reached = i.reached && i.reached.d > 0 ? i.reached : null;
+      if (reached) {
+        const line = el('span', { className: 'reached' }, el('i'));
+        line.style.setProperty('--part', reached.done ? 1 : Math.min(1, Math.max(0.04, reached.t / reached.d)).toFixed(3));
+        thumb.appendChild(line);
+      }
+      const facts = [i.author || site,
+        typeof i.views === 'number' ? `${brief(i.views)} ${i.platform === 'youtube' ? 'view' : 'play'}${i.views === 1 ? '' : 's'}` : '',
+        i.published ? ago(i.published) : ''].filter(Boolean).join(' · ');
+      const open = el('button', { className: 'open', type: 'button' }, thumb,
+        el('span', { className: 'txt' },
+          el('span', { className: 'name', textContent: i.title || `${site} ${i.id}`, dir: 'auto' }),
+          el('span', { className: 'sub' }, UI.icon(mark), el('span', { textContent: facts })),
+          el('span', { className: 'why', textContent: i.plays ? i.why || '' : 'It would not play last time' })));
+      open.setAttribute('aria-label', `${i.title || site}, ${site}${i.id === last ? ', last played' : ''}${reached ? (reached.done ? ', watched' : `, watched to ${clock(Math.round(reached.t))}`) : ''}`);
+      open.addEventListener('click', () => openTile(i));
+      const more = iconButton('more', lib ? 'Open it where it comes from, or take it off this list' : 'Open it where it comes from', 'ib flat small more', { label: `Options for ${i.title || 'this video'}` });
+      const tile = el('div', { className: `tile${i.id === last ? ' last' : ''}${i.plays ? '' : ' gone'}${i.checking ? ' checking' : ''}` }, open, more);
+      if (i.checking) open.dataset.tip = 'Not checked against this feed\'s rules yet';
+      tile.dataset.id = i.id;
+      const menu = where => UI.menu(where, [
+        ...(i.plays ? [{ icon: 'play', label: 'Play from here', run: () => openTile(i) }] : []),
+        ...(i.link ? [{ icon: 'external', label: `Open on ${site} in your browser`, run: () => window.open(i.link, '_blank', 'noopener') }] : []),
+        ...(lib ? [{ icon: 'trash', label: `Remove from ${lib.title}`, danger: true, run: () => takeLater(lib.name, `${lib.name}/${i.id}`, `Removed from ${lib.title}`) }] : []),
+      ]);
+      more.addEventListener('click', () => menu(more));
+      tile.addEventListener('contextmenu', e => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }); });
+      box.appendChild(tile);
+    }
+    $('#dirNote').textContent = items.length ? (lib ? LIB_NOTE[lib.name] : '') : lib ? LIB_EMPTY[lib.name] : 'No videos in this feed yet. They appear here as its sources are read.';
+  }
+  const tileOf = id => [...$('#dirItems').children].find(t => t.dataset.id === id) || null;
+
+  // Where the player sits when it is tucked into a tile. The middle band of the player, as wide as it
+  // goes at 16 to 9 (where a landscape video is), is laid exactly over the tile's picture; the rest of
+  // the player is clipped away.
+  const FULL = { transform: 'translate(0px, 0px) scale(1)', clipPath: 'inset(0px 0px 0px 0px round 0px)' };
+  function tuckedOver(t) {
+    const mid = $('#middle').getBoundingClientRect();
+    const W = mid.width, H = mid.height, bh = Math.min(H, W * 9 / 16), bw = Math.min(W, bh * 16 / 9), bx = (W - bw) / 2, by = (H - bh) / 2, k = t.width / bw;
+    return { transform: `translate(${t.left - mid.left - bx * k}px, ${t.top - mid.top - by * k}px) scale(${k})`, clipPath: `inset(${by}px ${bx}px ${by}px ${bx}px round ${10 / k}px)` };
+  }
+  const tuckedInto = tile => tuckedOver(tile.querySelector('.thumb').getBoundingClientRect());
+  // Where the small player sits: the bottom right corner of the middle (the style sheet says the same).
+  function corner() {
+    const mid = $('#middle').getBoundingClientRect(), width = Math.min(356, mid.width - 32);   // 356 by 200: YouTube asks for a player at least 200 px high
+    return { left: mid.right - 16 - width, top: mid.bottom - 16 - width * 9 / 16, width };
+  }
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  function moveFeed(from, to) {
+    const feed = $('#feed');
+    if (calm.matches) return Promise.resolve();
+    return new Promise(done => {
+      feed.style.transition = 'none';
+      Object.assign(feed.style, from);
+      feed.getBoundingClientRect();   // the starting place is taken before the move begins
+      feed.style.transition = 'transform .38s cubic-bezier(.2, .75, .2, 1), clip-path .38s cubic-bezier(.2, .75, .2, 1)';
+      Object.assign(feed.style, to);
+      setTimeout(done, 400);
+    });
+  }
+  const settleFeed = () => { const feed = $('#feed'); feed.style.transition = feed.style.transform = feed.style.clipPath = ''; };
+
+  // The full player becomes the small one: it shrinks into the corner and plays on there.
+  async function toCorner(animate) {
+    const id = openId();
+    dirMoving = true;
+    tellFeed({ type: 'feed-mini', on: true });   // its buttons go at once; it is laid out small when it has arrived
+    if (animate) await moveFeed(FULL, tuckedOver(corner()));
+    dirMoving = false;
+    if (openId() !== id) return;
+    setMini(true);
+    settleFeed();
+  }
+  // The small player becomes the full one again, at the moment its video has reached. If it is playing
+  // another feed than the one that is open, that feed is opened again around it first.
+  async function expandMini() {
+    if (!mini || dirMoving) return;
+    const from = tuckedOver(corner());
+    if (playerFeed !== openId()) {
+      dirMoving = true;
+      try { if (/^lib_/.test(playerFeed)) await openLib(playerFeed.slice(4), true); else await select(playerFeed, false, true); }
+      catch (err) { dirMoving = false; UI.toast(`Could not go back to it: ${err.message}`); return; }
+    }
+    if (playerFeed !== openId()) { dirMoving = false; return; }
+    const id = openId(), feed = $('#feed');
+    dirMoving = true;
+    if (!calm.matches) { feed.style.transition = 'none'; Object.assign(feed.style, from); }
+    setMini(false);
+    await moveFeed(from, FULL);
+    dirMoving = false;
+    if (openId() !== id) return;
+    settleFeed();
+    dirOpen = false;
+    $('#dir').hidden = true;
+    feed.focus();
+  }
+  // The small player's own close button: the video stops. In its own feed's directory it then waits
+  // behind it, as it always did; over another feed there is nothing to go back to, and it is let go.
+  function closeMini() {
+    if (!mini) return;
+    const feed = $('#feed');
+    if (playerFeed === openId()) { setMini(false); tellFeed({ type: 'feed-pause' }); }
+    else { loadPlayer(''); nowId = ''; if (dirOpen) markLast(); }
+    feed.classList.add('tucked');
+    settleFeed();
+  }
+
+  // From the player to the directory. A video that is on goes on playing, in the small player in the
+  // corner. With nothing started yet, the player is tucked away behind the directory.
+  async function showDir(animate) {
+    if (dirOpen || dirMoving || !openId()) return;
+    const id = openId();
+    dirMoving = true;
+    try { await loadDir(); } catch { /* the last one known will do */ }
+    if (openId() !== id || !dirData) { dirMoving = false; return; }
+    dirOpen = true;
+    $('#dir').hidden = false;
+    paintDir();
+    const feed = $('#feed'), tile = tileOf(lastId());
+    if (tile) tile.scrollIntoView({ block: 'center' });
+    if (feedLoaded && nowStarted && !feed.classList.contains('tucked')) await toCorner(animate);
+    else {
+      if (animate && tile && !feed.classList.contains('tucked')) await moveFeed(FULL, tuckedInto(tile));
+      if (openId() !== id) { dirMoving = false; return; }
+      tellFeed({ type: 'feed-pause' });
+      feed.classList.add('tucked');
+      settleFeed();
+    }
+    if (openId() !== id) { dirMoving = false; return; }
+    dirMoving = false;
+    window.focus();
+    const focus = tile && tile.querySelector('.open');
+    if (focus) focus.focus({ preventScroll: true });
+  }
+
+  // From the directory to the player, growing out of a tile. `play` starts what should be playing.
+  async function leaveDir(tile, play) {
+    if (!dirOpen || dirMoving) return;
+    const id = openId(), feed = $('#feed');
+    dirMoving = true;
+    if (mini) setMini(false);   // the video that was picked takes the player: it grows out of its tile, not out of the corner
+    if (tile && !calm.matches) { feed.style.transition = 'none'; Object.assign(feed.style, tuckedInto(tile)); }
+    feed.classList.remove('tucked');
+    play();
+    if (tile) await moveFeed(tuckedInto(tile), FULL);
+    dirMoving = false;
+    if (openId() !== id) return;
+    settleFeed();
+    dirOpen = false;
+    $('#dir').hidden = true;
+    feed.focus();
+  }
+  // Loads the player with the open feed, starting at one video.
+  async function loadFeedAt(id) {
+    const open = openId();
+    if (!open) return;
+    await call('POST', `chats/${open}/signal`, { kind: 'current', id }).catch(() => {});
+    if (openId() !== open) return;
+    feedLoaded = true;
+    loadPlayer(open, { chat: open, auto: '1' });
+  }
+  function openTile(i) {
+    if (!i.plays) { UI.toast(`It would not play last time. Its menu can still open it on ${SITE[i.platform] || 'its site'}.`); return; }
+    const feed = $('#feed');
+    leaveDir(tileOf(i.id), () => {
+      nowId = i.id;
+      if (feedLoaded && feed.contentWindow) feed.contentWindow.postMessage({ type: 'feed-goto', id: i.id }, location.origin);
+      else loadFeedAt(i.id);
+    });
+  }
+  function backToVideo() {
+    if (mini && playerFeed === openId()) return expandMini();
+    if (!dirOpen || !feedLoaded || !nowId) return;
+    leaveDir(tileOf(nowId), () => $('#feed').contentWindow.postMessage({ type: 'feed-resume' }, location.origin));
+  }
+  $('#dirBack').addEventListener('click', backToVideo);
+  $('#dirView').addEventListener('click', () => { store.set('dir.view', store.get('dir.view') === 'list' ? 'grid' : 'list'); paintDir(); const t = tileOf(lastId()); if (t) t.scrollIntoView({ block: 'center' }); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && dirOpen && !document.querySelector('#uiMenu') && !$('#sharedBox').open && !$('#planBox').open && !/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) backToVideo();
+  });
+
+  // ---------- the panels: folding and resizing ----------
+
+  // A folded panel leaves a narrow rail with the button that brings it back.
+  function fold(side, folded = !document.body.classList.contains(`no-${side}`), remember = true) {
+    document.body.classList.toggle(`no-${side}`, folded);
+    if (remember) store.set(`fold.${side}`, folded ? '1' : '0');
+  }
+  $('#hideLeft').addEventListener('click', () => fold('left', true));
+  $('#showLeft').addEventListener('click', () => fold('left', false));
+  $('#hideRight').addEventListener('click', () => fold('right', true));
+  $('#showRight').addEventListener('click', () => fold('right', false));
+
+  function shortcut(key, ctrl) {
+    if (ctrl && (key === 'n' || key === 'N')) { newChat(); return true; }
+    if (!ctrl && key === '[') { fold('left'); return true; }
+    if (!ctrl && key === ']') { fold('right'); return true; }
+    return false;
+  }
+  document.addEventListener('keydown', e => {
+    if (e.altKey || (MAC ? e.ctrlKey : e.metaKey)) return;
+    if (MAC ? e.metaKey : e.ctrlKey) { if (shortcut(e.key, true)) e.preventDefault(); return; }
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    shortcut(e.key, false);
+  });
+
+  // Dragging the inner edge of a panel sets its width; a double-click puts it back.
+  function resizable(side, grip, least, most) {
+    const app = $('#app'), panel = $(`#${side}`);
+    const apply = px => app.style.setProperty(`--${side}`, `${Math.round(px)}px`);
+    const saved = Number(store.get(`width.${side}`));
+    if (saved >= least && saved <= most) apply(saved);
+    grip.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      grip.classList.add('active');
+      document.body.classList.add('resizing');
+      const startX = e.clientX, start = panel.getBoundingClientRect().width;
+      let width = start;
+      const move = ev => { width = Math.max(least, Math.min(most, start + (side === 'left' ? ev.clientX - startX : startX - ev.clientX))); apply(width); };
+      const end = () => {
+        grip.removeEventListener('pointermove', move);
+        grip.classList.remove('active');
+        document.body.classList.remove('resizing');
+        if (width !== start) store.set(`width.${side}`, String(Math.round(width)));
+      };
+      grip.addEventListener('pointermove', move);
+      grip.addEventListener('pointerup', end, { once: true });
+      grip.addEventListener('pointercancel', end, { once: true });
+    });
+    grip.addEventListener('dblclick', () => { app.style.removeProperty(`--${side}`); store.drop(`width.${side}`); });
+  }
+  resizable('left', $('#gripLeft'), 200, 460);
+  resizable('right', $('#gripRight'), 300, 640);
+
+  // In a narrow window both panels start folded, whatever was remembered; they can still be opened.
+  const narrow = matchMedia('(max-width: 900px)');
+  const applyFolds = () => { for (const side of ['left', 'right']) fold(side, narrow.matches || store.get(`fold.${side}`) === '1', false); };
+  narrow.addEventListener('change', applyFolds);
+  applyFolds();
+
+  // ---------- start ----------
+
+  $('#query').placeholder = HINT[$('#kind').value];
+  showTab(store.get('tab') || 'talk');
+  loadLibrary().catch(() => {});
+  // The list of chats is shown at once; a chat or a Library list named in the address is opened only
+  // once the terms are agreed to.
+  loadChats().then(() => termsAgreed).then(() => {
+    const wanted = PARAMS.get('chat'), list = PARAMS.get('lib');
+    if (wanted && chats.some(c => c.id === wanted)) select(wanted, false);
+    else if (list && Object.hasOwn(LIB_ICON, list)) openLib(list);
+  }).catch(err => { $('#emptyTitle').textContent = 'Could not reach the app'; $('#emptyText').textContent = `${err.message}. If you opened this page in a browser, start the server first with: node serve.mjs`; $('#newChatBig').hidden = true; });
+})();
+</script>
+</body>
+</html>

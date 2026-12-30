@@ -1,0 +1,12 @@
+{
+  "signing": {
+    "endpoint": "https://neu.codesigning.azure.net/",
+    "account": "mishmish",
+    "profile": "mishmish-public",
+    "publisher": "Mishmish Technologies Ltd"
+  },
+  "updates": {
+    "owner": "WebwalkAI",
+    "repo": "webwalk"
+  }
+}

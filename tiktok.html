@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TikTok video</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  iframe { display: block; border: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<script>
+  // The frame around TikTok's player, in the app only. TikTok counts its player's requests by the name
+  // of the page around it and refuses the name "localhost", so the swipe page does not hold the player
+  // itself: it holds this page, which the app serves under a name of its own (see serve.mjs), and this
+  // page holds the player. Everything the player says is passed up to the swipe page, and everything
+  // the swipe page asks is passed down, unchanged. Nothing else is here, and nothing is kept.
+  (() => {
+    const TIKTOK = 'https://www.tiktok.com';
+    const APP = `http://localhost:${location.port}`;   // the swipe page: the same server, by its usual name
+    const asked = new URLSearchParams(location.search);
+    const video = asked.get('v') || '';
+    if (!/^\d{15,22}$/.test(video) || parent === window) return;
+    const vars = ['autoplay', 'muted', 'controls', 'rel'].filter(k => /^[01]$/.test(asked.get(k) || '')).map(k => `${k}=${asked.get(k)}`).join('&');
+    const player = document.createElement('iframe');
+    player.allow = 'autoplay; encrypted-media; fullscreen';
+    player.title = 'TikTok video';
+    player.src = `${TIKTOK}/player/v1/${video}?${vars}`;
+    document.body.appendChild(player);
+    addEventListener('message', e => {
+      if (!e.data || e.data['x-tiktok-player'] !== true) return;
+      if (e.source === player.contentWindow && e.origin === TIKTOK) parent.postMessage(e.data, APP);
+      else if (e.source === parent && e.origin === APP) player.contentWindow.postMessage(e.data, TIKTOK);
+    });
+    // The swipe page is told the frame is up, and so under which name, before the player says anything.
+    parent.postMessage({ 'x-tiktok-player': true, type: 'onFrame' }, APP);
+  })();
+</script>
+</body>
+</html>

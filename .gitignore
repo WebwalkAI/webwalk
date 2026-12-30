@@ -1,0 +1,16 @@
+# Installed packages and built installers: both are made again from package.json.
+node_modules/
+dist/
+
+# What the app keeps while it runs on this computer: chats, likes, the Library,
+# and the index of videos it has found. None of it belongs in the repository.
+data/
+index-spike/index.json
+
+# Leftovers.
+*.tmp
+*.log
+
+# Claude Code's settings for one machine, and the CodeGraph index (rebuilt with `codegraph init -i`).
+.claude/settings.local.json
+.codegraph/

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Facebook and Instagram embed spike</title>
+<style>
+  :root { color-scheme: dark; --line: #2c2c33; --dim: #9a9aa5; --ok: #5fd08a; --warn: #f0b34a; --bad: #ff6b6b; --accent: #7aa2ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0b0d; color: #f2f2f4; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  p { margin: 0 0 10px; color: var(--dim); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 16px; }
+  section { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #121215; min-width: 0; }
+  input[type=text] { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: #000; color: inherit; font: inherit; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  button { font: inherit; color: inherit; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: #1c1c21; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .stage { margin: 10px 0; min-height: 200px; display: grid; place-items: start center; background: #000; border-radius: 10px; overflow: hidden; }
+  .stage iframe { border: 0; background: #fff; }
+  .state { font: 12px/1.5 ui-monospace, Consolas, Menlo, monospace; color: var(--dim); white-space: pre-wrap; margin: 6px 0; }
+  .state b { color: #f2f2f4; font-weight: 500; }
+  pre { margin: 0; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: #000; color: #ddd;
+    font: 12px/1.45 ui-monospace, Consolas, Menlo, monospace; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Facebook and Instagram embed spike</h1>
+  <p>What can a page do with each embed without the viewer touching the video? Each side loads one video, offers every control the platform documents, and logs everything the embed reports.</p>
+  <p class="warn" id="fileWarn" hidden>This page was opened as a file. Facebook's player does not load that way (Instagram's does). Run the local server and open http://localhost:5173/meta-spike.html instead.</p>
+
+  <div class="cols">
+    <section>
+      <h2>Facebook: embedded video player</h2>
+      <p>Uses Facebook's script and its documented player controls.</p>
+      <input type="text" id="fbUrl" aria-label="Facebook video address" value="https://www.facebook.com/FacebookDevelopers/videos/10152454700553553/">
+      <div class="row">
+        <button id="fbLoad">Load</button>
+        <button data-fb-url="https://www.facebook.com/facebook/videos/10153231379946729/">Sample 2</button>
+        <button data-fb-url="https://www.facebook.com/NASA/videos/2948042888853925/">NASA video</button>
+        <button data-fb-url="https://www.facebook.com/reel/1462737531346417/">A Reel</button>
+      </div>
+      <div class="row">
+        <button id="fbPlay">Play</button>
+        <button id="fbPlayMuted">Play muted</button>
+        <button id="fbPause">Pause</button>
+        <button id="fbMute">Mute</button>
+        <button id="fbUnmute">Unmute</button>
+        <button id="fbSeek">Seek +5 s</button>
+        <button id="fbLate">Play in 3 s (no tap)</button>
+      </div>
+      <div class="row">
+        <button id="fbMutedThenSound">Play muted, then sound on</button>
+        <button id="fbMutedThenSoundLate">Same, in 3 s (no tap)</button>
+      </div>
+      <label class="row"><input type="checkbox" id="fbAllow" checked> Let Facebook's frame start with sound (applies on the next Load)</label>
+      <div class="state" id="fbState">Not loaded.</div>
+      <div class="stage" id="fbStage"></div>
+      <pre id="fbLog" aria-label="Facebook log"></pre>
+    </section>
+
+    <section>
+      <h2>Instagram: post embed</h2>
+      <p>Instagram documents no controls at all. This loads the embed and logs anything it sends; the buttons try the only things a page could try.</p>
+      <input type="text" id="igUrl" aria-label="Instagram post address" value="https://www.instagram.com/reel/DDmBy_zRria/">
+      <div class="row">
+        <button id="igLoad">Load</button>
+        <button id="igGuess">Send guessed commands</button>
+      </div>
+      <div class="state" id="igState">Not loaded.</div>
+      <div class="stage" id="igStage"></div>
+      <pre id="igLog" aria-label="Instagram log"></pre>
+    </section>
+  </div>
+</main>
+
+<div id="fb-root"></div>
+<script>
+(() => {
+  'use strict';
+  const $ = sel => document.querySelector(sel);
+  const stamp = () => `${(performance.now() / 1000).toFixed(1).padStart(6)}s`;
+  const logTo = id => msg => { const el = $(id); el.textContent += `${stamp()}  ${msg}\n`; el.scrollTop = el.scrollHeight; };
+  const fbLog = logTo('#fbLog'), igLog = logTo('#igLog');
+  if (location.protocol === 'file:') $('#fileWarn').hidden = false;
+
+  // ---------- Facebook ----------
+
+  // The player instance arrives through Facebook's script: the page writes a placeholder element, asks
+  // the script to turn it into a player, and is handed the instance in an "xfbml.ready" event.
+  let fb = null;          // the current player instance
+  let fbSdk = false;
+  let fbCount = 0;
+  let fbAsked = 0;        // when the placeholder was handed to the script
+  let fbPlayAsked = 0;    // when play() was last called
+
+  // Facebook's script creates the player frame with allow="encrypted-media" only. Without "autoplay" in
+  // that list the browser lets the frame start video muted, but refuses a start with sound unless the
+  // viewer has tapped inside the frame itself; YouTube's and TikTok's frames are created with it. The
+  // permission is read when a frame loads, so it is added the moment the frame appears and the frame is
+  // loaded again.
+  // First choice: make the frame carry the permission from the moment Facebook's script creates it, by
+  // adding "autoplay" whenever a frame's allow list is set while the box is ticked.
+  const wantAllow = () => $('#fbAllow').checked;
+  const withAutoplay = v => (/\bautoplay\b/.test(v) ? v : `autoplay; ${v}`);
+  const allowProp = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'allow');
+  if (allowProp && allowProp.set) {
+    Object.defineProperty(HTMLIFrameElement.prototype, 'allow', {
+      configurable: true, enumerable: true,
+      get() { return allowProp.get.call(this); },
+      set(v) { allowProp.set.call(this, wantAllow() ? withAutoplay(String(v)) : v); },
+    });
+  }
+  const setAttr = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'allow' && wantAllow()) value = withAutoplay(String(value));
+    return setAttr.call(this, name, value);
+  };
+
+  // Second choice, if the frame still arrives without it: add it and load the frame again.
+  new MutationObserver(records => {
+    if (!$('#fbAllow').checked) return;
+    for (const r of records) {
+      for (const node of r.addedNodes) {
+        const frames = node.tagName === 'IFRAME' ? [node] : node.querySelectorAll ? node.querySelectorAll('iframe') : [];
+        for (const f of frames) {
+          if (f.dataset.allowed) continue;
+          f.dataset.allowed = '1';
+          const before = f.getAttribute('allow');
+          if (/\bautoplay\b/.test(before || '')) { fbLog(`frame was created with permission "${before}"`); continue; }
+          f.setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
+          const src = f.src;
+          if (src) f.src = src;
+          fbLog(`frame permission changed from "${before}" to "${f.getAttribute('allow')}" and the frame reloaded`);
+        }
+      }
+    }
+  }).observe($('#fbStage'), { childList: true, subtree: true });
+
+  let fbUnmuteOnStart = false;
+
+  function fbLoad(url) {
+    if (!fbSdk) { fbLog('Facebook script not ready yet'); return; }
+    fb = null;
+    const id = `fbv${++fbCount}`;
+    const stage = $('#fbStage');
+    stage.textContent = '';
+    const div = document.createElement('div');
+    div.className = 'fb-video';
+    div.id = id;
+    div.dataset.href = url;
+    div.dataset.width = '320';
+    div.dataset.allowfullscreen = 'false';
+    div.dataset.autoplay = 'false';
+    stage.appendChild(div);
+    fbAsked = performance.now();
+    fbLog(`loading ${url}`);
+    FB.XFBML.parse(stage);
+  }
+
+  function fbCall(name, ...args) {
+    if (!fb) { fbLog(`${name}: no player yet`); return undefined; }
+    try {
+      const out = fb[name](...args);
+      fbLog(`${name}(${args.join(', ')}) called${out === undefined ? '' : ` -> ${JSON.stringify(out)}`}`);
+      return out;
+    } catch (err) {
+      fbLog(`${name} threw: ${err.message}`);
+      return undefined;
+    }
+  }
+
+  window.fbAsyncInit = () => {
+    try {
+      FB.init({ xfbml: false, version: 'v19.0' });
+    } catch (err) {
+      fbLog(`FB.init threw: ${err.message}`);
+      return;
+    }
+    fbSdk = true;
+    fbLog('Facebook script ready');
+    FB.Event.subscribe('xfbml.ready', msg => {
+      fbLog(`xfbml.ready: type ${msg.type}, id ${msg.id}`);
+      if (msg.type !== 'video') return;
+      fb = msg.instance;
+      fbLog(`player ready ${Math.round(performance.now() - fbAsked)} ms after loading began; methods: ${Object.keys(fb).join(', ')}`);
+      for (const ev of ['startedPlaying', 'paused', 'finishedPlaying', 'startedBuffering', 'finishedBuffering', 'error']) {
+        fb.subscribe(ev, e => {
+          const since = ev === 'startedPlaying' && fbPlayAsked ? ` (${Math.round(performance.now() - fbPlayAsked)} ms after play was asked)` : '';
+          fbLog(`event ${ev}${since}${e === undefined ? '' : ` ${JSON.stringify(e)}`}`);
+          if (ev === 'startedPlaying') fbPlayAsked = 0;
+          if (ev === 'startedPlaying' && fbUnmuteOnStart) {
+            fbUnmuteOnStart = false;
+            fbCall('unmute');
+            // If the browser objects to sound it pauses the video; say what happened a moment later.
+            fbVerdict('Play muted, then sound on');
+          }
+        });
+      }
+    });
+    fbLoad($('#fbUrl').value.trim());
+  };
+
+  $('#fbLoad').addEventListener('click', () => fbLoad($('#fbUrl').value.trim()));
+  for (const b of document.querySelectorAll('[data-fb-url]')) {
+    b.addEventListener('click', () => { $('#fbUrl').value = b.dataset.fbUrl; fbLoad(b.dataset.fbUrl); });
+  }
+  // Says in plain words what came of a start, so the outcome does not have to be read off the video.
+  function fbVerdict(what) {
+    const before = fb ? Number(fb.getCurrentPosition()) : 0;
+    setTimeout(() => {
+      if (!fb) return;
+      const moved = Number(fb.getCurrentPosition()) - before > 0.3;
+      fbLog(`RESULT of "${what}": ${moved ? (fb.isMuted() ? 'playing, but muted' : 'playing WITH SOUND') : 'not playing'}`
+        + ` · tapped inside this page so far: ${navigator.userActivation ? navigator.userActivation.hasBeenActive : 'unknown'}`);
+    }, 2000);
+  }
+  $('#fbPlay').addEventListener('click', () => { fbPlayAsked = performance.now(); fbCall('unmute'); fbCall('play'); fbVerdict('Play'); });
+  $('#fbPlayMuted').addEventListener('click', () => { fbPlayAsked = performance.now(); fbCall('mute'); fbCall('play'); });
+  $('#fbPause').addEventListener('click', () => fbCall('pause'));
+  $('#fbMute').addEventListener('click', () => fbCall('mute'));
+  $('#fbUnmute').addEventListener('click', () => fbCall('unmute'));
+  $('#fbSeek').addEventListener('click', () => fbCall('seek', (fbCall('getCurrentPosition') || 0) + 5));
+  // Starts playback well after the tap, the way a preloaded neighbour would be started by a timer.
+  $('#fbLate').addEventListener('click', () => {
+    fbLog('will ask for sound and play in 3 s, with no tap at that moment');
+    setTimeout(() => { fbPlayAsked = performance.now(); fbCall('unmute'); fbCall('play'); fbVerdict('Play in 3 s'); }, 3000);
+  });
+
+  // The workaround if a start with sound is refused: start muted (always allowed), ask for sound once it runs.
+  const mutedThenSound = () => { fbPlayAsked = performance.now(); fbUnmuteOnStart = true; fbCall('mute'); fbCall('play'); };
+  $('#fbMutedThenSound').addEventListener('click', mutedThenSound);
+  $('#fbMutedThenSoundLate').addEventListener('click', () => {
+    fbLog('will start muted and then ask for sound in 3 s, with no tap at that moment');
+    setTimeout(mutedThenSound, 3000);
+  });
+
+  setInterval(() => {
+    const el = $('#fbState');
+    if (!fb) { el.textContent = fbSdk ? 'No player.' : 'Waiting for Facebook\'s script.'; return; }
+    try {
+      const pos = fb.getCurrentPosition(), dur = fb.getDuration();
+      el.innerHTML = `position <b>${Number(pos).toFixed(1)}</b> of <b>${Number(dur).toFixed(1)}</b> s · muted <b>${fb.isMuted()}</b> · volume <b>${fb.getVolume()}</b>`;
+    } catch (err) {
+      el.textContent = `state unavailable: ${err.message}`;
+    }
+  }, 500);
+
+  // ---------- Instagram ----------
+
+  let igFrame = null;
+  let igAsked = 0;
+  let igMessages = 0;
+
+  function igLoad(url) {
+    const m = url.match(/instagram\.com\/(reels?|p|tv)\/([A-Za-z0-9_-]+)/);
+    const stage = $('#igStage');
+    stage.textContent = '';
+    igFrame = null;
+    igMessages = 0;
+    if (!m) { igLog('that does not look like an Instagram post address'); return; }
+    const kind = m[1] === 'reels' ? 'reel' : m[1];
+    const f = document.createElement('iframe');
+    f.allow = 'autoplay; encrypted-media; fullscreen';
+    f.title = 'Instagram post';
+    f.width = '326';
+    f.height = '620';
+    f.src = `https://www.instagram.com/${kind}/${m[2]}/embed/`;
+    f.addEventListener('load', () => igLog(`frame loaded ${Math.round(performance.now() - igAsked)} ms after loading began`));
+    igAsked = performance.now();
+    igFrame = f;
+    stage.appendChild(f);
+    igLog(`loading ${f.src}`);
+    paintIg();
+  }
+
+  function paintIg() {
+    $('#igState').innerHTML = igFrame ? `messages received from the embed: <b>${igMessages}</b>` : 'Not loaded.';
+  }
+
+  $('#igLoad').addEventListener('click', () => igLoad($('#igUrl').value.trim()));
+  // There is nothing documented to send. These are the shapes other players answer to.
+  $('#igGuess').addEventListener('click', () => {
+    if (!igFrame) { igLog('no frame'); return; }
+    const guesses = [
+      { type: 'play' }, { type: 'PLAY' }, { event: 'command', func: 'playVideo', args: [] }, { method: 'play' },
+      { type: 'unMute' }, { type: 'UNMUTE' }, 'play', JSON.stringify({ type: 'play' }), JSON.stringify({ method: 'play' }),
+    ];
+    for (const g of guesses) igFrame.contentWindow.postMessage(g, 'https://www.instagram.com');
+    igLog(`sent ${guesses.length} guessed commands; anything the embed answers shows below`);
+  });
+
+  window.addEventListener('message', e => {
+    const text = (() => { try { return typeof e.data === 'string' ? e.data : JSON.stringify(e.data); } catch { return String(e.data); } })();
+    if (/instagram\.com$/.test(new URL(e.origin).hostname)) {
+      igMessages++;
+      igLog(`message: ${text.slice(0, 300)}`);
+      paintIg();
+    } else if (/facebook\.com$/.test(new URL(e.origin).hostname)) {
+      // Facebook's script talks to its frames this way all the time; only the unusual ones are worth a line.
+      if (!/^(_FB_|\{"xdArbiter|xdArbiter)/.test(text) && text.length < 400 && !/type=resize|"type":"resize"/.test(text)) fbLog(`raw message: ${text.slice(0, 200)}`);
+    }
+  });
+
+  igLoad($('#igUrl').value.trim());
+})();
+</script>
+<script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>
+</body>
+</html>
