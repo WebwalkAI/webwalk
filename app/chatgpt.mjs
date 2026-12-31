@@ -30,7 +30,7 @@
 // UMANGO_OPENAI_AUTH and UMANGO_OPENAI_API. UMANGO_CHATGPT_PORT is the port tried first for the listener.
 
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { dataDir } from './claude.mjs';
@@ -51,12 +51,20 @@ export const MODEL = process.env.UMANGO_CHATGPT_MODEL || 'gpt-6.2-sol';
 export const SCOUT_MODEL = process.env.UMANGO_CHATGPT_SCOUT_MODEL || MODEL;
 export const JUDGE_MODEL = process.env.UMANGO_CHATGPT_JUDGE_MODEL || 'gpt-6-luna';
 const EFFORT = process.env.UMANGO_CHATGPT_EFFORT || 'low';
+// The director may be asked to think harder than the rest: it is one question where the judge's are many.
+export const DIRECTOR_EFFORT = process.env.UMANGO_CHATGPT_DIRECTOR_EFFORT || EFFORT;
+// Where each question's cost is written down, one line a question, when a file is named. For the
+// measuring alone: nothing is written otherwise, and a line holds counts and never any words.
+const USAGE_LOG = process.env.UMANGO_USAGE_LOG || '';
 
 // Two files. The sign-in (tokens and whose they are) is deleted on signing out. The other holds what
 // OpenAI asks to be kept across sign-ins: this installation's own number, the client ID it was issued,
 // and whose registration that is. Neither of those is a secret.
-const tokensFile = join(dataDir, 'chatgpt.json');
-const hostFile = join(dataDir, 'chatgpt-host.json');
+// They are in the data folder, unless UMANGO_CHATGPT_HOME names another: the measuring builds each feed
+// in a data folder of its own and leaves the person's sign-in where it is.
+const signinDir = process.env.UMANGO_CHATGPT_HOME || dataDir;
+const tokensFile = join(signinDir, 'chatgpt.json');
+const hostFile = join(signinDir, 'chatgpt-host.json');
 
 const b64 = buf => Buffer.from(buf).toString('base64url');
 const part = text => JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
@@ -71,7 +79,7 @@ const read = async file => { try { return JSON.parse(await readFile(file, 'utf8'
 // Written under another name first and then moved into place, so the file is never half written.
 // Only the person's own account may read it (on a Mac and on Linux; Windows keeps a profile to its owner).
 async function keep(file, value) {
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(signinDir, { recursive: true });
   const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
   await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
   await rename(tmp, file);
@@ -424,13 +432,13 @@ async function once(body, token, search, deadline) {
   }
   // The answer comes as a stream of events, one to a "data:" line. Kept from them: the words, every
   // kind of thing the model did besides think and speak, and how it ended.
-  let text = '', done = false, failed = null, buf = '';
+  let text = '', done = false, failed = null, buf = '', usage = null, searches = 0;
   const did = new Set();
   const event = e => {
     if (!e || typeof e !== 'object') return;
     if (e.type === 'response.output_text.delta' && typeof e.delta === 'string') text += e.delta;
-    else if (e.type === 'response.output_item.done' && e.item && !['message', 'reasoning'].includes(e.item.type)) did.add(String(e.item.type));
-    else if (e.type === 'response.completed') done = true;
+    else if (e.type === 'response.output_item.done' && e.item && !['message', 'reasoning'].includes(e.item.type)) { did.add(String(e.item.type)); if (e.item.type === 'web_search_call') searches += 1; }
+    else if (e.type === 'response.completed') { done = true; usage = costOf(e.response && e.response.usage, searches); }
     else if (e.type === 'response.failed' || e.type === 'response.incomplete' || e.type === 'error') {
       const error = (e.response && (e.response.error || e.response.incomplete_details)) || e.error || e;
       failed = { code: String(error.code || error.reason || ''), detail: tidy(error.message || error.code || error.reason || e.type) };
@@ -453,8 +461,16 @@ async function once(body, token, search, deadline) {
   if (extra.length) return { problem: 'unclear', detail: `the model did something it was not given (${extra.join(', ')}), so its answer was dropped` };
   let answer = null;
   try { answer = JSON.parse(text); } catch { /* not the shape that was asked for */ }
-  if (!answer || typeof answer !== 'object') return { problem: 'unclear', detail: `not an answer in the shape asked for: ${tidy(text).slice(0, 120)}` };
-  return { answer, did: [...did] };
+  if (!answer || typeof answer !== 'object') return { problem: 'unclear', detail: `not an answer in the shape asked for: ${tidy(text).slice(0, 120)}`, usage };
+  return { answer, did: [...did], usage };
+}
+
+// What OpenAI says an answer cost, as plain numbers: the tokens read (and how many of those it had
+// read before), the tokens written (and how many of those were thinking), and the searches made.
+function costOf(u, searches) {
+  const n = v => (Number.isFinite(Number(v)) ? Number(v) : null);
+  if (!u || typeof u !== 'object') return null;
+  return { in: n(u.input_tokens), cached: n(u.input_tokens_details && u.input_tokens_details.cached_tokens), out: n(u.output_tokens), thought: n(u.output_tokens_details && u.output_tokens_details.reasoning_tokens), searches };
 }
 
 // One question to one of OpenAI's models on the person's plan. `name` says whose question it is,
@@ -464,7 +480,7 @@ async function once(body, token, search, deadline) {
 // one of "signin", "noplan", "limit" (OpenAI says a usage limit is reached), "notallowed" (the account
 // may not use its plan this way), "later" (OpenAI was not reached or is not answering), "timeout" and
 // "unclear".
-export async function askChatGPT({ name, system, schema, prompt, search = false, model = MODEL, fast = false, timeout = 90000 }) {
+export async function askChatGPT({ name, system, schema, prompt, search = false, model = MODEL, fast = false, timeout = 90000, effort = EFFORT }) {
   const started = Date.now(), deadline = started + timeout;
   const fail = (problem, detail) => ({ ok: false, problem, detail: tidy(detail), ms: Date.now() - started });
   if (Date.now() < resting) return fail('limit', 'a usage limit was reached a moment ago');
@@ -473,7 +489,7 @@ export async function askChatGPT({ name, system, schema, prompt, search = false,
   use = await pick(model, fast, token);
   for (let renewed = false, swapped = false; ;) {
     const body = { model: use, instructions: system, input: [{ role: 'user', content: prompt }], text: { format: { type: 'json_schema', name: `${name.replace(/[^\w-]/g, '_')}_answer`, schema: strict(schema), strict: true } },
-      reasoning: { effort: EFFORT }, store: false, stream: true,
+      reasoning: { effort }, store: false, stream: true,
       // The one tool there is, and only for the scout: OpenAI's web search, answering from its own index.
       ...(search ? { tools: [{ type: 'web_search', external_web_access: false }] } : {}) };
     r = await once(body, token, search, deadline);
@@ -494,6 +510,7 @@ export async function askChatGPT({ name, system, schema, prompt, search = false,
   }
   // With UMANGO_DIAG=1 each question says how long it took, what the model did and how it ended.
   if (process.env.UMANGO_DIAG === '1') console.log(`[diag chatgpt/${name}] ${Date.now() - started} ms, model ${use}, did: ${(r.did || []).join(', ') || 'nothing but speak'}, ${r.answer ? 'answered' : `${r.problem}: ${tidy(r.detail)}`}`);
+  if (USAGE_LOG) await appendFile(USAGE_LOG, `${JSON.stringify({ when: new Date().toISOString(), name, model: use, effort, ms: Date.now() - started, ...(r.answer ? {} : { problem: r.problem }), ...(r.usage || {}) })}\n`).catch(() => {});
   if (r.answer) return { ok: true, answer: r.answer, ms: Date.now() - started, model: use, did: r.did };
   if (r.problem === 'limit') resting = Date.now() + 60e3;
   return fail(r.problem, r.detail);

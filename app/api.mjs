@@ -20,7 +20,7 @@ import { BATCH, answerOf, forget, judge, questionId, questionIds, ready as label
 import { dataDir } from './claude.mjs';
 import { USAGE, cancelSignin, chatgptState, signOut, signinState, startSignin, welcomed } from './chatgpt.mjs';
 import { PROGRAMS, WANTED, forget as askProgramAgain, program } from './program.mjs';
-import { KINDS as SCOUT, scout } from './scout.mjs';
+import { KINDS as SCOUT, research, scout } from './scout.mjs';
 import * as library from './library.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -46,11 +46,19 @@ const readJson = async (file, fallback) => { try { return JSON.parse(await readF
 async function writeJson(file, value) {
   const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
   await writeFile(tmp, JSON.stringify(value, null, 2));
-  await rename(tmp, file);   // so a half-written file is never left behind
+  // Renamed into place, so a half-written file is never left behind. Windows refuses the rename for a
+  // moment while anything else has the file open (this program reading it, a reader, a virus scanner),
+  // so a refusal is tried again for up to about two seconds before it counts as one.
+  for (let tries = 0; ; tries++) {
+    try { await rename(tmp, file); return; } catch (err) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || tries >= 12) { await unlink(tmp).catch(() => {}); throw err; }
+      await new Promise(r => setTimeout(r, 20 + tries * 25));
+    }
+  }
 }
 const loadIndex = () => readJson(indexFile, {});
 const SITE = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook' };
-const HOW = { search: 'search', playlists: 'playlists for', tag: 'hashtag', creator: 'creator', page: 'Page' };
+const HOW = { search: 'search', playlists: 'playlists for', channel: 'channel', playlist: 'playlist', web: 'web search', tag: 'hashtag', creator: 'creator', page: 'Page' };
 
 // The swipe page names videos its own way (bare ID, or "fb:" plus the number); the index uses "platform:id".
 const feedId = e => (e.platform === 'facebook' ? `fb:${e.id}` : e.id);
@@ -126,7 +134,16 @@ const viewsOf = e => whole(typeof e.plays === 'number' ? e.plays : countOf(e.vie
 const monthsOld = e => { const at = Date.parse(publishedOf(e).published || ''); return at ? Math.max(0, (Date.now() - at) / (30.44 * 864e5)) : null; };
 
 const norm = s => String(s || '').toLowerCase().replace(/^[#@]/, '').trim();
-const sourceLabel = s => `${SITE[s.platform] || s.platform} ${HOW[s.how] || s.how} ${s.how === 'tag' ? '#' : s.how === 'creator' ? '@' : ''}${['search', 'playlists'].includes(s.how) ? `"${s.query}"` : String(s.query).replace(/^[#@]/, '')}`;
+// A source in words. One playlist is known to the recipe by its number and a channel by its handle;
+// once either has been read, the name the platform gives it is said instead (it is kept with the
+// record of the read, and is the platform's text like a title).
+const sourceLabel = s => {
+  const site = SITE[s.platform] || s.platform;
+  if (s.how === 'playlist') { const name = recordOf(s).name; return `${site} playlist ${name ? `"${name}"` : s.query}`; }
+  if (s.how === 'channel') { const [who, ...words] = String(s.query).split(' '); return `${site} channel ${recordOf(s).name || who}${words.length ? `, searched for "${words.join(' ')}"` : ''}`; }
+  if (s.how === 'web') return `a web search for "${s.query}"`;
+  return `${site} ${HOW[s.how] || s.how} ${s.how === 'tag' ? '#' : s.how === 'creator' ? '@' : ''}${['search', 'playlists'].includes(s.how) ? `"${s.query}"` : String(s.query).replace(/^[#@]/, '')}`;
+};
 
 // Did this source find this index entry? (The readers record how each video was found.)
 function foundBy(entry, src) {
@@ -142,9 +159,9 @@ function foundBy(entry, src) {
 function fits(entry, src) {
   if (entry.platform !== src.platform) return false;
   if (src.how === 'creator') return norm(entry.authorId) === norm(src.query);
-  // A Page brings whatever it posts, and playlists bring what somebody chose: neither can be guessed
-  // from the words of a title.
-  if (src.how === 'page' || src.how === 'playlists') return false;
+  // A Page or a channel brings whatever it posts, playlists bring what somebody chose, and a web
+  // search what it named: none of that can be guessed from the words of a title.
+  if (['page', 'playlists', 'playlist', 'channel', 'web'].includes(src.how)) return false;
   const text = `${entry.title} ${entry.author}`.toLowerCase();
   const words = norm(src.query).split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2);
   return words.length > 0 && words.every(w => text.includes(w));
@@ -179,12 +196,30 @@ async function readChat(id) {
 // "views" for the most watched first.
 const emptyRecipe = () => ({ sources: [], limits: { maxSeconds: null, minSeconds: null, minViews: null, maxAgeMonths: null }, order: null, exclude: [], rules: [] });
 
+// One YouTube channel is named by its handle ("@name") or its number ("UC…"), and may be followed by
+// words to search for inside it; one playlist is named by its number. Either may come as the address
+// a person copied. What is kept is the name in its plain shape, or nothing: the readers build an
+// address from it.
+function youtubeName(how, query) {
+  if (how === 'playlist') return (/(?:^|[^\w-])(PL[\w-]{10,60}|UU[\w-]{22}|OLAK5uy_[\w-]{20,50})(?![\w-])/.exec(` ${query}`) || [])[1] || '';
+  if (how !== 'channel') return query;
+  const from = /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:channel\/)?/i;
+  const m = /^(UC[\w-]{22}|@?[\p{L}\p{N}_.-]{3,30})(?:[/?#]\S*)?(?:\s+(.+))?$/u.exec(query.replace(from, ''));
+  // A bare word is a handle only when it stands alone or came in an address: "mark wiens" is a name, not a handle.
+  if (!m || (!/^(@|UC[\w-]{22}$)/.test(m[1]) && m[2] && !from.test(query))) return '';
+  const who = /^UC[\w-]{22}$/.test(m[1]) ? m[1] : `@${m[1].replace(/^@/, '')}`;
+  const words = String(m[2] || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return words ? `${who} ${words}` : who;
+}
+
 function cleanRecipe(r) {
   const out = emptyRecipe();
   for (const s of (r && r.sources) || []) {
     const platform = String(s.platform || '').toLowerCase(), how = String(s.how || '').toLowerCase();
-    const query = String(s.query || '').trim().slice(0, 120);
-    const allowed = { youtube: ['search', 'playlists'], tiktok: ['search', 'tag', 'creator'], facebook: ['page'] }[platform];
+    // "web" is what a search of the web named for this feed (see "researching a wish"): the app puts
+    // it there, nobody writes one.
+    const allowed = { youtube: ['search', 'playlists', 'channel', 'playlist', 'web'], tiktok: ['search', 'tag', 'creator'], facebook: ['page'] }[platform];
+    const query = youtubeName(platform === 'youtube' ? how : '', String(s.query || '').trim().slice(0, 200)).slice(0, 120);
     if (!allowed || !allowed.includes(how) || !query) continue;
     if (!out.sources.some(o => o.platform === platform && o.how === how && norm(o.query) === norm(query))) out.sources.push({ platform, how, query });
   }
@@ -248,8 +283,11 @@ function describeChange(before, after) {
 
 // Puts a new recipe in place and remembers the old one so the change can be undone. `by` says who
 // made it ("you" by hand, "director" from the conversation). Returns the change, or null if nothing differs.
-function applyRecipe(chat, next, by, auto = false) {
+// A "web" source stands for what a search of the web named for this feed, so only that search adds
+// one (`found`); anybody else may keep one that is there, or leave it out to drop its videos.
+function applyRecipe(chat, next, by, auto = false, found = false) {
   const after = cleanRecipe(next);
+  if (!found) after.sources = after.sources.filter(s => s.how !== 'web' || (chat.recipe.sources || []).some(o => sameSource(o, s)));
   if (sameRecipe(chat.recipe, after)) return null;
   const before = cleanRecipe(chat.recipe);
   const change = { id: `r_${randomBytes(4).toString('hex')}`, at: new Date().toISOString(), by, summary: describeChange(before, after), before, ...(auto ? { auto: true } : {}) };
@@ -346,6 +384,8 @@ function candidates(chat, index, { unsorted = false } = {}) {
   const perSource = sources.map(() => []);
   const taken = new Set();
   const all = Object.values(index);
+  // The videos a search of the web named for this feed, for as long as the recipe keeps that source.
+  const web = sources.filter(s => s.how === 'web');
   sources.forEach((src, i) => {
     // A source that has never been read has nothing of its own yet. Until it has, videos that are
     // already known and plainly fit it stand in, so a new feed can start playing straight away.
@@ -379,12 +419,67 @@ function candidates(chat, index, { unsorted = false } = {}) {
       if (news[e.key] && Date.now() - time(news[e.key]) < NEW_HOURS * HOUR) { v.up.push('it is new in this source'); v.score += 0.5; }
       if (v.fails && !unsorted) { left.rules++; left.byRule[v.fails.name] = (left.byRule[v.fails.name] || 0) + 1; continue; }
       if (v.pending.length) left.pending++;
-      // Videos not checked yet go after the checked ones, so what plays next is what is known to fit.
-      perSource[i].push({ key: e.key, src: i, views, pending: v.pending.length > 0, score: v.score - (v.pending.length ? 0.5 : 0),
+      // How much is known about it: 2 when every "must" rule got a plain answer from the judge, 1 when
+      // for some rule its title did not say enough, 0 while it has not been checked. What is known to
+      // fit comes before what only may (see `inTurn`).
+      perSource[i].push({ key: e.key, src: i, views, pending: v.pending.length > 0, score: v.score - (v.pending.length ? 0.5 : 0), sure: v.pending.length ? 0 : v.unsure.length ? 1 : 2,
+        named: web.some(s => foundBy(e, s)),
         why: `${unread ? `Already known, and fits ${sourceLabel(src)}` : `Found by ${sourceLabel(src)}`}${reasons(v)}` });
     }
   });
   return { perSource, left };
+}
+
+// Lays the sources' videos out as one list. Each queue is one source's videos, its best first.
+//
+// The next place goes to the source whose next video stands best: the judge is sure of it before it
+// only may fit, and that before it has been checked at all; then by what the rules and the likes moved
+// up or down. Sources whose next videos stand the same take turns, so where nothing tells the videos
+// apart this is one from each source in turn. That was once the whole rule, and it gave a source of
+// doubtful clips the same share of the opening as a source of sure matches: a feed in which a fifth of
+// the videos were Shorts no rule could vouch for opened with half of its first thirty being those.
+//
+// Two things are kept from the plain turn:
+//   - No source is left to the end. Sorting the whole list by standing sends a source there as soon as
+//     a rule favours the others, or while its videos wait to be checked, and in a long list it is then
+//     never reached (it happened to a Facebook Page added to a feed with a rule about one ship). So a
+//     source that has had no place for a while gets the next one, whatever its videos' standing: a
+//     place in every three rounds at the least, where the plain turn gave it one in every round.
+//   - No maker fills the list alone. A video by the maker of one of the two before it lets a video
+//     that stands the same go first, from its own source or another, and the longer its maker has
+//     waited the less it gives way. Where there is nothing else to take, or the person liked that
+//     maker, it does not wait. (One measured feed had nineteen videos of one maker in a row.)
+function inTurn(queues) {
+  const live = queues.filter(q => q.length);
+  const every = Math.max(8, 3 * live.length);
+  // The place each source last had. Set apart at the start so that sources left behind come due one
+  // after another and not all at once, and so that equals take their turns in the order given.
+  const last = live.map((_, i) => -Math.round((i * every) / live.length));
+  const turn = live.map((_, i) => i - live.length);
+  const out = [], recent = [];
+  // How lately this video's maker had a place: 2 for the video just before, 1 for the one before that.
+  const lately = it => (!it.maker || it.asked ? 0 : recent[recent.length - 1] === it.maker ? 2 : recent.includes(it.maker) ? 1 : 0);
+  while (live.some(q => q.length)) {
+    // What each source offers: its best video, or one that stands the same by a maker who has waited longer.
+    const offers = live.map((q, i) => {
+      if (!q.length) return null;
+      let at = 0;
+      for (let j = 1; j < Math.min(q.length, 40) && lately(q[at]) > 0; j++) {
+        if (q[j].sure !== q[0].sure || q[j].score !== q[0].score) break;
+        if (lately(q[j]) < lately(q[at])) at = j;
+      }
+      return { i, at, it: q[at], worth: q[at].score - lately(q[at]) / 2 };
+    }).filter(Boolean);
+    const due = offers.filter(o => out.length - last[o.i] >= every).sort((a, b) => last[a.i] - last[b.i])[0];
+    const pick = due || offers.sort((a, b) => b.it.sure - a.it.sure || b.worth - a.worth || turn[a.i] - turn[b.i])[0];
+    live[pick.i].splice(pick.at, 1);
+    last[pick.i] = out.length;
+    turn[pick.i] = out.length;
+    out.push(pick.it);
+    recent.push(pick.it.maker || '');
+    if (recent.length > 2) recent.shift();
+  }
+  return out;
 }
 
 // Rebuilds the list. What has been watched, the video being watched and the next few stay exactly as
@@ -433,17 +528,13 @@ function rebuild(chat, index, reason) {
   const likedAuthors = new Set(Object.keys(liked).map(k => index[k] && index[k].authorId).filter(Boolean));
   for (const it of queues.flat()) {
     const e = index[it.key];
-    if (e.authorId && likedAuthors.has(e.authorId) && !liked[it.key]) { it.score += 1; it.why = `${it.why}; moved up: you liked a video from ${e.author || 'this creator'}`; }
+    if (e.authorId && likedAuthors.has(e.authorId) && !liked[it.key]) { it.score += 1; it.asked = true; it.why = `${it.why}; moved up: you liked a video from ${e.author || 'this creator'}`; }
+    it.maker = e.authorId || e.author || '';
   }
-  // Within each source, by what the rules and the likes say: what was moved up first, what was moved
-  // down last (videos that score the same keep the order they were found in).
-  for (const q of queues) q.sort((a, b) => b.score - a.score);
-  // Then one from each source in turn, so no source crowds out the others. This comes after the
-  // sorting on purpose. Sorting the whole list by score instead sends a source to the very end as soon
-  // as a "prefer" rule favours the others, or while its videos are still waiting to be checked, and in
-  // a long list that source is then never reached (it happened to a Facebook Page added to a feed with
-  // a rule about one ship). The turn carries on from the last video that stayed, so the order after it
-  // does not flip around every time the list is rebuilt.
+  // Within each source: what the judge is sure of first, then by what the rules and the likes say, what
+  // was moved up first and what was moved down last (videos that stand the same keep the order they
+  // were found in). Across the sources they are then taken in turn, the better one first (`inTurn`).
+  for (const q of queues) q.sort((a, b) => b.sure - a.sure || b.score - a.score);
   let fresh = [];
   if (chat.recipe.order === 'views') {
     // The person asked for the most watched first, so that is the order, whatever the source. Videos a
@@ -451,11 +542,30 @@ function rebuild(chat, index, reason) {
     // known goes last.
     fresh = queues.flat().sort((a, b) => (b.views ?? -1) - (a.views ?? -1) || b.score - a.score);
   } else {
+    // The turn carries on from the last video that stayed, so the order after it does not flip around
+    // every time the list is rebuilt.
     const first = kept.length ? (kept[kept.length - 1].src + 1) % Math.max(1, queues.length) : 0;
-    const turn = [...queues.slice(first), ...queues.slice(0, first)];
-    for (let more = true; more;) {
-      more = false;
-      for (const q of turn) { const it = q.shift(); if (it) { fresh.push(it); more = true; } }
+    // What a search of the web named for this feed was chosen for the wish itself and not for the words
+    // of its title, which is all a source's own search goes by. So once the rules have been put to such
+    // a video, and nothing moved it down, it comes early: every second place of what is laid out here,
+    // until there are no more. Every second place and not a row, so that a feed does not open as a list
+    // by the two or three makers a search happened to name.
+    const lifted = [];
+    for (const q of queues) for (let j = q.length - 1; j >= 0; j--) if (q[j].named && !q[j].pending && q[j].score >= 0) lifted.unshift(...q.splice(j, 1));
+    lifted.sort((a, b) => b.sure - a.sure || b.score - a.score);
+    for (const it of lifted) it.why = `${it.why}; moved up: ${(chat.recipe.sources[it.src] || {}).how === 'web' ? 'it was named for this feed' : 'a search of the web also named it for this feed'}`;
+    const rest = inTurn([...queues.slice(first), ...queues.slice(0, first)]);
+    // The one before the first of these may itself be such a video, and then another goes first.
+    let theirs = !(kept.length && (known.get(kept[kept.length - 1].key) || {}).named), lastMaker = '';
+    while (lifted.length || rest.length) {
+      if (theirs && lifted.length) {
+        // Of those that stand the same, one by another maker than the last of them.
+        let at = lifted.findIndex(it => it.maker !== lastMaker && it.sure === lifted[0].sure && it.score === lifted[0].score);
+        if (at < 0) at = 0;
+        lastMaker = lifted[at].maker;
+        fresh.push(...lifted.splice(at, 1));
+      } else if (rest.length) fresh.push(rest.shift());
+      theirs = !theirs || !rest.length;
     }
   }
   const before = (chat.list || []).length;
@@ -623,6 +733,7 @@ function lastRead(src, index) {
 // less often: after 6 hours, then 12, 24, 48. When the list is running low the wait is a sixth of that.
 // A source that failed is left alone until its "until"; a platform that refused, until its pause ends.
 function due(src, index, low, now = Date.now()) {
+  if (src.how === 'web') return false;   // nothing to read: its videos were named once, by a search of the web
   const rec = recordOf(src);
   if (pausedUntil(src.platform) > now || time(rec.until) > now) return false;
   const last = lastRead(src, index);
@@ -655,7 +766,7 @@ function problemOf(src, kind, message) {
     case 'blocked': return { short: `${site} is not answering this computer for now`, window: src.platform, wide: true,
       text: `${site} is turning this computer's requests away for now (its pages say "not available"). That tends to follow a lot of reading in a short time and usually passes by itself, so the app is leaving ${site} alone for a few hours. If ${site} wants to check that a person is there, opening a ${site} window lets you see that and answer it yourself.` };
     case 'missing': return { short: 'nothing by that name exists', fixable: true,
-      text: `${site} has no ${src.how === 'tag' ? `hashtag #${name}` : src.how === 'creator' ? `account @${name}` : src.how === 'page' ? `public Page called ${name}` : `results for "${src.query}"`}.` };
+      text: `${site} has no ${src.how === 'tag' ? `hashtag #${name}` : src.how === 'creator' ? `account @${name}` : src.how === 'page' ? `public Page called ${name}` : src.how === 'channel' ? `channel ${String(src.query).split(' ')[0]}` : src.how === 'playlist' ? `playlist with the number ${src.query}` : `results for "${src.query}"`}.` };
     case 'empty': return { short: 'it gave no videos', fixable: true, text: `${label} gave no videos.${again}` };
     case 'loading': return { short: `${site} did not finish loading`, text: `${site} did not finish loading while ${label} was being read.${again}` };
     case 'timeout': return { short: 'reading took too long', text: `Reading ${label} took too long and was stopped.${again}` };
@@ -675,6 +786,7 @@ function sourceNote(src, index) {
     return { bad: true, text: `Could not be read: ${problemOf(src, rec.problem.kind).short}${last ? ` · last read ${ago(last)}` : ''}${time(rec.until) > now ? ` · next try ${soon(time(rec.until))}` : ''}` };
   }
   if (pausedUntil(src.platform) > now) return { bad: true, text: `Waiting: ${SITE[src.platform]} is being left alone for now${last ? ` · last read ${ago(last)}` : ''} · next try ${soon(pausedUntil(src.platform))}` };
+  if (src.how === 'web') return { text: last ? `Looked up ${ago(last)}` : 'Nothing was found' };
   if (!last) return { text: 'Not read yet' };
   return { text: `Read ${ago(last)}${rec.lastNew ? ` · ${rec.lastNew} new that time` : rec.dry ? ` · nothing new the last ${rec.dry === 1 ? 'time' : `${rec.dry} times`}` : ''}` };
 }
@@ -717,6 +829,9 @@ function readSource(src) {
       : src.platform === 'tiktok' && src.how === 'creator' ? ['--user', q]
         : src.platform === 'facebook' ? ['--page', q]
           : src.how === 'playlists' ? [src.query, '--playlists']
+            : src.how === 'playlist' ? ['--list', src.query]
+              // A channel's newest videos, or what a search inside it finds for the words after its name.
+              : src.how === 'channel' ? [...(src.query.includes(' ') ? [src.query.slice(src.query.indexOf(' ') + 1)] : []), '--channel', src.query.split(' ')[0]]
             : recent ? [src.query, '--recent', '--min-views', '500'] : [src.query];
     const result = await new Promise(resolve => {
       // UMANGO_QUIET asks the reader to open its browser window minimised and in the background, so it
@@ -736,8 +851,14 @@ function readSource(src) {
         clearTimeout(timer);
         // With UMANGO_DIAG=1 a reader says what the platform showed it when a read came back empty.
         if (process.env.UMANGO_DIAG === '1') for (const l of err.split('\n')) if (l.startsWith('DIAG ')) console.log(`[diag ${src.platform}/${src.how}/${src.query}] ${l.slice(5)}`);
-        const lines = (code === 0 ? out : err.split('\n').filter(l => !l.startsWith('DIAG ')).join('\n') || out).trim().split('\n').filter(Boolean);
-        resolve({ ok: code === 0, kind: code === 0 ? null : stopped ? 'timeout' : EXIT[code] || 'unknown', message: (code === 0 ? lines[0] : lines.at(-1)) || '' });
+        // Node ends a script with the number 13 by itself when the script stops with something still
+        // awaited, as a reader does whose browser went away without answering. That is not the readers'
+        // own 13, "nothing by that name exists". A reader says what it found only after it has written
+        // it down, so one that had said so has done its work, and one that had not did not finish.
+        const cut = code === 13 && /unsettled top-level await/i.test(err);
+        const done = code === 0 || (cut && !!out.trim());
+        const lines = (done ? out : err.split('\n').filter(l => !l.startsWith('DIAG ')).join('\n') || out).trim().split('\n').filter(Boolean);
+        resolve({ ok: done, kind: done ? null : stopped ? 'timeout' : cut ? 'loading' : EXIT[code] || 'unknown', message: (done ? lines[0] : cut ? '' : lines.at(-1)) || '' });
       });
       child.on('error', e => { clearTimeout(timer); resolve({ ok: false, kind: 'unknown', message: e.message }); });
     });
@@ -753,6 +874,11 @@ function readSource(src) {
       delete book.paused[src.platform];   // it answered, so whatever stopped the platform or the browser is over
       delete book.paused.all;
       Object.assign(rec, { okAt: now, fails: 0, problem: null, until: null, lastNew: result.again ? fresh.length : 0, dry: !result.again || fresh.length ? 0 : (was.dry || 0) + 1 });
+      // What YouTube calls the channel or the playlist, as its page said: it is what the person is shown.
+      if (['channel', 'playlist'].includes(src.how)) {
+        const named = Object.values(await loadIndex()).map(e => foundBy(e, src)).find(f => f && f.name);
+        if (named) rec.name = String(named.name).replace(/\s+/g, ' ').trim().slice(0, 80);
+      }
     } else {
       rec.fails = (was.fails || 0) + 1;
       rec.problem = { kind: result.kind, at: now };
@@ -793,7 +919,7 @@ async function refresh(id, force, origin = 'you') {
     const chat = await readChat(id);
     const index = await loadIndex();
     const low = aheadOf(chat) < LOW;
-    const todo = chat.recipe.sources.filter(src => force || due(src, index, low));
+    const todo = chat.recipe.sources.filter(src => src.how !== 'web' && (force || due(src, index, low)));
     if (auto && !todo.length) return;
     if (auto) {
       await withChat(id, c => { note(c, `Looking for new videos (${low ? 'the list is running low' : 'the sources have not been read for a while'}): reading ${todo.length} source${todo.length === 1 ? '' : 's'} again`); });
@@ -815,6 +941,15 @@ async function refresh(id, force, origin = 'you') {
       await withChat(id, async c => {
         // The recipe may have changed while this was being read.
         if (!c.recipe.sources.some(s => sameSource(s, src))) return;
+        // A channel or a playlist that does not exist was named from memory, or mistyped. It is taken
+        // out there and then, so that nothing made up stands in a recipe.
+        if (problem && result.kind === 'missing' && ['channel', 'playlist'].includes(src.how)) {
+          c.recipe = { ...c.recipe, sources: c.recipe.sources.filter(s => !sameSource(s, src)) };
+          note(c, `Took ${label} out of the recipe: ${problem.short}`);
+          say(c, 'note', `${problem.text} It was taken out of the recipe.`, { problem: 'missing' });
+          rebuild(c, await loadIndex(), `Carried on without ${label}`);
+          return;
+        }
         if (problem) {
           note(c, `Could not read ${label}: ${problem.short}`);
           // Said in the conversation when the person is waiting for this read, or when it is something
@@ -869,7 +1004,7 @@ function nudge(id) {
 }
 
 async function keepFresh(id) {
-  if (!watched(id) || busy.has(id) || sorting.has(id) || thinking.has(id) || scouting.has(id)) return;   // each of these nudges again when it ends
+  if (!watched(id) || busy.has(id) || sorting.has(id) || thinking.has(id) || scouting.has(id) || researching.has(id)) return;   // each of these nudges again when it ends
   await bookReady();
   const chat = await readChat(id);
   if (!chat.recipe.sources.length) return;
@@ -1060,7 +1195,7 @@ async function sortOut(id) {
     const relist = async reason => { await withChat(id, async c => { rebuild(c, await loadIndex(), reason); }); push(id, 'list'); };
     const round = async (keys, n) => {
       const need = questions.filter(q => keys.some(k => !answerOf(q.id, k)));   // answers already held are not asked for again
-      const r = await judge(keys.map(k => ({ key: k, title: index[k].title, author: index[k].author, platform: SITE[index[k].platform] || index[k].platform, seconds: index[k].seconds })), need);
+      const r = await judge(keys.map(k => ({ key: k, title: index[k].title, author: index[k].author, platform: SITE[index[k].platform] || index[k].platform, seconds: index[k].seconds, about: index[k].about, chapters: index[k].chapters })), need);
       if (r.ok) done += r.judged; else failed = failed || r;
       // The first round holds the videos nearest the viewer: the list is put right for those at once.
       if (r.ok && n === 0 && batches.length > 1 && !sortAgain.has(id)) await relist(`Checked the nearest ${r.judged} videos`);
@@ -1159,7 +1294,8 @@ const THEIRS = ['signin', 'noplan', 'missing', 'limit', 'notallowed'];
 const talking = new Map();
 const waiting = new Map();   // chat id -> messages not answered yet
 const thinking = { has: id => (waiting.get(id) || 0) > 0 };
-// `auto` is true when the app itself is asking (the feed is running low, a source cannot be read).
+// `auto` is true when the app itself is asking (the feed is running low, a source cannot be read), and
+// 'look' when it shows the director what a search of the web found for a new feed (see `secondLook`).
 function talk(id, text, auto = false) {
   waiting.set(id, (waiting.get(id) || 0) + 1);
   push(id, 'thinking', { on: true });
@@ -1179,19 +1315,21 @@ async function answer(id, text, auto = false) {
     // then given again.
     const asked = await program();
     let session = carriesOn(chat.session, asked.use) ? chat.session : newSession();
-    let r = await ask(session, `${stateFor(chat, index, !session.started && (chat.messages || []).length > 1)}${said}`, asked.use);
+    let r = await ask(session, `${stateFor(chat, index, !session.started && (chat.messages || []).length > 1)}${said}`, asked.use, !auto && !chat.recipe.sources.length);
     if (!r.ok && r.problem === 'session') {
       // The earlier conversation is gone (its file was cleared away): start a new one and say again what was said.
       session = newSession();
-      r = await ask(session, `${stateFor(chat, index, true)}${said}`, asked.use);
+      r = await ask(session, `${stateFor(chat, index, true)}${said}`, asked.use, !auto && !chat.recipe.sources.length);
     }
     if (!r.ok && ['signin', 'noplan', 'missing'].includes(r.problem)) askProgramAgain();
     let changed = false;
     await withChat(id, c => {
       // Each of the app's own turns counts, whether or not it worked, so they cannot go on and on.
-      if (auto) c.helped = { count: ((c.helped || {}).count || 0) + 1, at: new Date().toISOString() };
+      if (auto === true) c.helped = { count: ((c.helped || {}).count || 0) + 1, at: new Date().toISOString() };
       if (!r.ok) {
         const why = `${problemText(r.problem, asked)}${r.problem === 'unclear' && r.detail ? ` (${r.detail.trim().slice(0, 160)})` : ''}`;
+        // The second look is something extra: when it gets no answer the feed stays as it was built.
+        if (auto === 'look') { note(c, `The chat could not be shown what the web search found: ${why}`); return; }
         // Nobody is waiting for an automatic turn, so its failure goes in the change log; only what
         // the person has to put right themselves (signing in) is also said, and that once.
         if (!auto) say(c, 'note', why, r.problem === 'limit' ? { usage: true } : {});
@@ -1211,9 +1349,11 @@ async function answer(id, text, auto = false) {
       if (!auto && a.title && typeof a.title === 'string' && a.title.trim()) c.title = a.title.trim().slice(0, 80);
       let change = null;
       if (a.recipe && typeof a.recipe === 'object') {
-        change = applyRecipe(c, { sources: a.recipe.sources, limits: { maxSeconds: a.recipe.maxSeconds, minSeconds: a.recipe.minSeconds, minViews: a.recipe.minViews, maxAgeMonths: a.recipe.maxAgeMonths }, order: a.recipe.order, exclude: a.recipe.exclude, rules: a.recipe.rules }, 'director', auto);
+        change = applyRecipe(c, { sources: a.recipe.sources, limits: { maxSeconds: a.recipe.maxSeconds, minSeconds: a.recipe.minSeconds, minViews: a.recipe.minViews, maxAgeMonths: a.recipe.maxAgeMonths }, order: a.recipe.order, exclude: a.recipe.exclude, rules: a.recipe.rules }, 'director', !!auto);
       }
       changed = !!change;
+      // A second look that changes nothing has nothing to tell the person, who did not ask for it.
+      if (auto === 'look' && !change) { note(c, 'The chat looked at what the web search found and left the recipe as it is'); return; }
       const offers = auto ? [] : cleanOffers(a.offers);
       say(c, 'director', a.reply.trim() || '(no words)', { ms: r.ms, model: r.model, ...(auto ? { auto: true } : {}), ...(change ? { change: change.id, summary: change.summary } : {}), ...(offers.length ? { offers } : {}) });
     });
@@ -1221,12 +1361,47 @@ async function answer(id, text, auto = false) {
     // The director asked for accounts to be looked up. Only on the person's own turns, never the app's.
     // (When the feed had no sources before this answer, the search is the director's own idea for a new
     // feed and not something the person asked for, so its report is kept short.)
-    if (r.ok && !auto && r.answer.scout && typeof r.answer.scout === 'object') scoutFor(id, r.answer.scout, !chat.recipe.sources.length).catch(err => console.error('scout:', err.message));
+    const wants = r.ok && !auto && r.answer.scout && typeof r.answer.scout === 'object' ? r.answer.scout : null;
+    if (wants && wants.platform === 'youtube') researchFor(id, wants.topic, wants.topic, false).catch(err => console.error('research:', err.message));
+    else if (wants) scoutFor(id, wants, !chat.recipe.sources.length).catch(err => console.error('scout:', err.message));
+    // A new feed is also researched, once and unasked, from the person's own words (see "researching a wish").
+    if (r.ok && !auto && changed && !chat.recipe.sources.length && !(wants && wants.platform === 'youtube')) {
+      researchFor(id, text, (await readChat(id)).title, true).catch(err => console.error('research:', err.message));
+    }
   } finally {
     waiting.set(id, Math.max(0, (waiting.get(id) || 1) - 1));
     push(id, 'thinking', { on: thinking.has(id) });
     push(id, 'message');
   }
+}
+
+// ---------- a second look ----------
+//
+// The director writes a new feed's recipe from the person's sentence alone. A moment later the app
+// knows more: the particular videos a search of the web named for that wish, what YouTube calls them,
+// who made them, and what the recipe's own rules made of them. So the director is shown that, once
+// per chat, and may change the recipe in its light (director.mjs, AUTOMATIC TURNS). It is one more
+// question on the person's plan, asked only for a new feed that the search found videos for, and not
+// when the person has switched off changes the chat makes by itself. The titles and makers are the
+// platform's text, cut and given as data, as they are in the state.
+async function secondLook(id, topic, videos, handles, sources) {
+  tell(id, 'research', '');
+  // What the recipe brought and what the rules did is half of what there is to see, so this waits
+  // until the first reading and checking are over, and goes ahead without them after two minutes.
+  for (let i = 0; i < 240 && (busy.has(id) || sorting.has(id)); i++) await new Promise(r => setTimeout(r, 500));
+  const chat = await readChat(id);
+  if (chat.auto === false || chat.looked) return;
+  const index = await loadIndex(), taste = tasteOf(chat, index);
+  const lines = videos.filter(k => index[k] && index[k].title).map(k => {
+    const e = index[k], v = verdict(chat, taste, k);
+    const fate = v.fails ? `left out by the rule "${v.fails.name}"` : v.pending.length ? 'not checked against the rules yet' : v.unsure.length ? `kept, though the judge could not tell for the rule "${v.unsure[0]}"` : (chat.recipe.rules || []).length ? 'kept by the rules' : '';
+    return `  - "${e.title.replace(/["\s]+/g, ' ').trim().slice(0, 90)}" by ${(e.author || 'unknown').replace(/\s+/g, ' ').slice(0, 60)}${handles.get(k) ? ` (${handles.get(k)})` : ''}${fate ? `: ${fate}` : ''}`;
+  });
+  if (!lines.length) return;
+  await withChat(id, c => { c.looked = new Date().toISOString(); note(c, 'Showing the chat what the web search found, for one more look at the recipe'); });
+  talk(id, [`The app's search of the web about ${topic} named these videos for what the person asked. YouTube knows each of them, and they are in the feed under the youtube / web source:`, ...lines,
+    ...(sources.length ? [`It also added ${sources.map(sourceLabel).join(' and ')}, after reading ${sources.length === 1 ? 'it' : 'them'}.`] : []),
+    'This is the one look at them you get.'].join('\n'), 'look');
 }
 
 // ---------- finding accounts by topic ----------
@@ -1321,6 +1496,141 @@ async function scoutFor(id, want, unasked = false) {
   }
 }
 
+// ---------- researching a wish ----------
+//
+// A search of YouTube finds videos by their titles. What it does not find is what somebody who knows
+// the subject would name: the one video that is exactly what was asked for, a series somebody put
+// together, a channel that is about this and little else. So the scout is also asked to research the
+// wish on the web (scout.mjs, `research`): once for every new feed, from the person's own words, and
+// again when the director asks. That needs a web search that shows videos, which today is OpenAI's.
+//
+// Nothing it names is trusted. Only numbers and handles of a plain shape come out of the scout. Each
+// video is then asked of YouTube's public lookup, and joins the feed only when YouTube knows it: under
+// a source of its own kind ("web"), so that the person sees it in the recipe and can remove it, and
+// with every rule of the recipe put to it like any other video. Each playlist and channel is read
+// the way any source is read, and added only when it exists and has a few videos.
+const researching = new Set();
+async function researchFor(id, wish, topic, unasked = false) {
+  const tidy = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  wish = tidy(wish, 300); topic = tidy(topic, 60) || tidy(wish, 60);
+  if (!wish || researching.has(id)) return;
+  researching.add(id);
+  const report = async (text, more = {}) => { await withChat(id, c => { say(c, 'director', text, { scout: true, ...more }); }); push(id, 'message'); };
+  const quiet = async text => { await withChat(id, c => { note(c, text); }); };
+  try {
+    await bookReady();
+    // The measuring can switch the search off, to see what it and all that follows from it are worth.
+    if (process.env.UMANGO_RESEARCH === 'off') return;
+    if ((await program()).use !== 'chatgpt') {
+      if (!unasked) await report('Looking up particular videos, playlists and channels on the web works only when Webwalk runs on ChatGPT, whose web search shows them. The search Claude Code has shows articles.');
+      return;
+    }
+    tell(id, 'research', `Searching the web for particular videos, playlists and channels about ${topic}…`);
+    const found = await research(wish);
+    if (!found.ok) {
+      const why = problemText(found.problem, await program());
+      if (unasked) await quiet(`Could not search the web for particular videos: ${why}`); else await report(`I could not search the web for particular videos: ${why}`);
+      return;
+    }
+    // ----- the videos: asked of YouTube's lookup, one plain request each -----
+    const web = { platform: 'youtube', how: 'web', query: topic };
+    const known = await loadIndex();
+    const named = found.videos.map(v => `youtube:${v}`);
+    const real = new Map(), handles = new Map();
+    for (const k of named) if (known[k] && known[k].title && known[k].playable !== false) real.set(k, null);
+    const ask = LOOKUP ? named.filter(k => !real.has(k) && !(known[k] && known[k].playable === false)) : [];
+    for (let i = 0; i < ask.length; i += 4) {
+      await Promise.all(ask.slice(i, i + 4).map(async k => {
+        try {
+          const res = await fetch(`${LOOKUP}?${new URLSearchParams({ url: `https://www.youtube.com/watch?v=${k.slice(8)}`, format: 'json' })}`, { signal: AbortSignal.timeout(6000), redirect: 'error' });
+          if (!res.ok) return;
+          const said = JSON.parse((await res.text()).slice(0, 20000));
+          if (!tidy(said.title, 200)) return;
+          real.set(k, { title: tidy(said.title, 200), author: tidy(said.author_name, 100) });
+          // The lookup also gives the address of the maker's channel. Only a handle of a plain shape is
+          // taken from it, for the director's second look.
+          const handle = /^https:\/\/www\.youtube\.com\/(@[A-Za-z0-9._-]{3,30})$/.exec(String(said.author_url || ''));
+          if (handle) handles.set(k, handle[1]);
+        } catch { /* no answer: it is left out */ }
+      }));
+    }
+    const videos = named.filter(k => real.has(k));
+    if (videos.length) {
+      // Written between two reads, never during one: the readers write the same file.
+      const job = reading.then(async () => {
+        const index = await loadIndex(), now = new Date().toISOString();
+        for (const k of videos) {
+          const how = { how: 'web', query: topic, at: now };
+          if (index[k]) index[k] = { ...index[k], ...(index[k].title ? {} : real.get(k) || {}), foundBy: [...(index[k].foundBy || []).filter(f => !(f.how === 'web' && norm(f.query) === norm(topic))), how].slice(-10) };
+          else index[k] = { key: k, platform: 'youtube', id: k.slice(8), kind: 'video', url: `https://www.youtube.com/watch?v=${k.slice(8)}`, ...real.get(k), authorId: '', seconds: null, live: false, views: '', published: '', thumbnail: `https://i.ytimg.com/vi/${k.slice(8)}/hqdefault.jpg`, foundBy: [how], playable: null };
+        }
+        await writeJson(indexFile, index);
+      });
+      reading = job.catch(() => {});
+      await job;
+    }
+    // ----- the playlists and the channels: read, the way any source is read -----
+    const have = (await readChat(id)).recipe.sources;
+    const good = [], left = [];
+    let stopped = '';
+    // A channel is read as a search inside it for the feed's subject, and so brings what that maker has
+    // on the subject. Read plainly it would bring the maker's newest videos, whatever they are about:
+    // in the one real feed looked at, 9 of the 30 such videos passed the feed's limits and rules. Only
+    // when the search inside finds fewer than three is the channel read plainly, since the web search
+    // named it as a channel that is about this.
+    const within = c => ({ platform: 'youtube', how: 'channel', query: `${c} ${topic.replace(/["“”]/g, '')}`.trim() });
+    const wanted = [...found.playlists.map(p => [{ platform: 'youtube', how: 'playlist', query: p }]), ...found.channels.map(c => [within(c), { platform: 'youtube', how: 'channel', query: c }])];
+    const sameChannel = (s, src) => s.how === 'channel' && src.how === 'channel' && norm(s.query.split(' ')[0]) === norm(src.query.split(' ')[0]);
+    for (const ways of wanted.filter(([src]) => !have.some(s => sameSource(s, src) || sameChannel(s, src)))) {
+      for (const [n, src] of ways.entries()) {
+        if (stopped || pausedUntil('youtube') > Date.now()) break;
+        const was = recordOf(src);
+        if (was.problem && time(was.until) > Date.now()) { left.push(`${sourceLabel(src)} (${problemOf(src, was.problem.kind).short})`); break; }
+        if (!lastRead(src, await loadIndex())) {
+          tell(id, 'research', `Checking ${sourceLabel(src)}…`);
+          const result = await readSource(src);
+          if (!result.ok) {
+            const problem = problemOf(src, result.kind, result.message);
+            // A search inside a channel that finds nothing says little about the channel: it is then read plainly.
+            if (result.kind === 'empty' && n < ways.length - 1) continue;
+            if (problem.wide) stopped = problem.short; else left.push(`${sourceLabel(src)} (${problem.short})`);
+            break;
+          }
+        }
+        const count = Object.values(await loadIndex()).filter(e => foundBy(e, src)).length;
+        if (count >= 3) { good.push(src); break; }
+        if (n === ways.length - 1) left.push(`${sourceLabel(src)} (only ${count} video${count === 1 ? '' : 's'})`);
+      }
+    }
+    let change = null;
+    await withChat(id, async c => {
+      const adding = [...(videos.length ? [web] : []), ...good].filter(src => !c.recipe.sources.some(s => sameSource(s, src)));
+      if (adding.length) change = applyRecipe(c, { ...c.recipe, sources: [...c.recipe.sources, ...adding] }, 'director', false, true);
+      const some = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+      const parts = [videos.length ? some(videos.length, 'particular video') : '', ...good.map(sourceLabel).map(l => l.replace(/^YouTube /, 'the '))].filter(Boolean);
+      const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+      if (left.length || stopped) note(c, `Web search about ${topic}: ${[left.length ? `left out ${left.join('; ')}` : '', stopped ? `stopped because ${stopped}` : ''].filter(Boolean).join('; ')}`);
+      if (!parts.length) {
+        if (unasked) note(c, `A web search about ${topic} named nothing that could be added`);
+        else say(c, 'director', `I searched the web about ${topic}, but it named nothing I could add: no video, playlist or channel that exists and is not already here.`, { scout: true, ms: found.ms });
+        return;
+      }
+      say(c, 'director', `I ${unasked ? 'also ' : ''}searched the web about ${topic} and added ${list}. ${videos.length ? 'The videos are checked against your rules like the rest.' : ''}`.trim(), { scout: true, ms: found.ms, ...(change ? { change: change.id, summary: change.summary } : {}) });
+      if (change) rebuild(c, await loadIndex(), 'Added what a web search named');
+    });
+    push(id, 'list');
+    push(id, 'message');
+    if (change) sortOut(id);
+    if (unasked && videos.length) await secondLook(id, topic, videos, handles, good);
+  } catch (err) {
+    if (err.status !== 404) throw err;   // the chat was deleted meanwhile
+  } finally {
+    researching.delete(id);
+    tell(id, 'research', '');
+    nudge(id);
+  }
+}
+
 // ---------- live updates to the browser ----------
 
 const listeners = new Map();   // chat id -> open connections
@@ -1332,9 +1642,9 @@ const doing = new Map();
 function tell(id, part, text) {
   const now = { ...(doing.get(id) || {}), [part]: text };
   doing.set(id, now);
-  push(id, 'status', { text: [now.scout, now.read, now.sort].filter(Boolean).join(' · ') });
+  push(id, 'status', { text: [now.scout, now.research, now.read, now.sort].filter(Boolean).join(' · ') });
 }
-const statusOf = id => { const now = doing.get(id) || {}; return [now.scout, now.read, now.sort].filter(Boolean).join(' · '); };
+const statusOf = id => { const now = doing.get(id) || {}; return [now.scout, now.research, now.read, now.sort].filter(Boolean).join(' · '); };
 
 // ---------- requests ----------
 
@@ -1360,7 +1670,7 @@ const view = async c => {
   await bookReady();
   const index = await loadIndex();
   return { ...summary(c), recipe: cleanRecipe(c.recipe), auto: c.auto !== false, ahead: aheadOf(c),
-    sourceNotes: cleanRecipe(c.recipe).sources.map(s => ({ key: sourceKey(s), ...sourceNote(s, index) })), log: (c.log || []).slice(-40), busy: busy.has(c.id) || sorting.has(c.id), status: statusOf(c.id), thinking: thinking.has(c.id),
+    sourceNotes: cleanRecipe(c.recipe).sources.map(s => ({ key: sourceKey(s), ...sourceNote(s, index), ...(recordOf(s).name ? { name: recordOf(s).name } : {}) })), log: (c.log || []).slice(-40), busy: busy.has(c.id) || sorting.has(c.id), status: statusOf(c.id), thinking: thinking.has(c.id),
     messages: (c.messages || []).slice(-120), undo: last ? { id: last.id, summary: last.summary, by: last.by } : null,
     liked: Object.keys(c.liked || {}).length, disliked: Object.keys(c.disliked || {}).length, seen: Object.keys(c.seen || {}).length };
 };
@@ -1407,7 +1717,10 @@ async function modelState(fresh, here) {
 // source kinds this app knows, lengths capped), it can hold at most 20 sources and 8 rules, and the
 // app shows the person what is in it before anything is added.
 const SHARE = /webwalk-([A-Za-z0-9_-]{8,16000})/;
-const shareCode = c => `webwalk-${Buffer.from(JSON.stringify({ v: 1, t: c.title, r: cleanRecipe(c.recipe) })).toString('base64url')}`;
+// The recipe as it is shared: without what a search of the web named for this copy, which another
+// copy has no way of reading (the videos themselves go along in a link, among its first hundred).
+const sharedRecipe = c => { const r = cleanRecipe(c.recipe); return { ...r, sources: r.sources.filter(s => s.how !== 'web') }; };
+const shareCode = c => `webwalk-${Buffer.from(JSON.stringify({ v: 1, t: c.title, r: sharedRecipe(c) })).toString('base64url')}`;
 
 // A link to watch: the address of the public copy of the swipe page, then "#" and the same code with
 // one thing added, the first videos of the list as it stands (their numbers only). Whoever opens the
@@ -1429,7 +1742,7 @@ const SNAPSHOT = 100;
 function shareLink(c, index) {
   if (!/^https:\/\/[^\s#]+$/.test(SHARE_PAGE)) return null;
   const mains = feedOf(c, index).rows.map(r => r.main);
-  const held = { v: 1, t: c.title, r: cleanRecipe(c.recipe), s: mains.filter(id => !id.startsWith('fb:')).slice(0, SNAPSHOT) };
+  const held = { v: 1, t: c.title, r: sharedRecipe(c), s: mains.filter(id => !id.startsWith('fb:')).slice(0, SNAPSHOT) };
   return `${SHARE_PAGE}#webwalk-${Buffer.from(JSON.stringify(held)).toString('base64url')}`;
 }
 // The videos a link names, as somebody else's text: only what has the form of a YouTube or a TikTok
@@ -1653,7 +1966,7 @@ export async function api(req, res, url) {
       // `picks` are the videos a shared link named (the window sends them on when the person adds it).
       const picks = picksOf(body.picks);
       const chat = { id: `c_${randomBytes(5).toString('hex')}`, title: String(body.title || 'New chat').slice(0, 80), createdAt: now, updatedAt: now,
-        messages: [], recipe: cleanRecipe(body.recipe), list: [], current: null, seen: {}, liked: {}, disliked: {}, log: [], ...(picks.length ? { picks } : {}) };
+        messages: [], recipe: sharedRecipe({ recipe: body.recipe }), list: [], current: null, seen: {}, liked: {}, disliked: {}, log: [], ...(picks.length ? { picks } : {}) };
       if (chat.recipe.sources.length) chat.fresh = 'you';
       note(chat, picks.length ? `Chat created from a link that names ${picks.length} video${picks.length === 1 ? '' : 's'}` : 'Chat created');
       if (picks.length) { await holdPicks(picks); rebuild(chat, await loadIndex(), 'Started with the videos the link named'); }

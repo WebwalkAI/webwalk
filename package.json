@@ -1,7 +1,7 @@
 {
   "name": "webwalk",
   "productName": "Webwalk",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "private": true,
   "description": "Video feeds you describe in a sentence, built on your own computer.",
   "main": "shell/main.mjs",

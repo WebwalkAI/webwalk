@@ -68,7 +68,9 @@ function settings(scratch, port, programs = {}) {
     UMANGO_YOUTUBE_LOOKUP: `http://127.0.0.1:${OPENAI_PORT}/oembed`,
     // The name the frame around TikTok's player is served under. A made-up one that exists nowhere: in
     // the test copy of the app it is pointed at this computer, like the real one.
-    UMANGO_TIKTOK_AT: TIKTOK_AT };
+    UMANGO_TIKTOK_AT: TIKTOK_AT,
+    // Where the cost of each question to the stand-in for OpenAI is written down, as the measuring has it.
+    UMANGO_USAGE_LOG: join(dataDir, 'usage.jsonl') };
   return { dataDir, indexFile, env };
 }
 

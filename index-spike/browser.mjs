@@ -97,6 +97,12 @@ export async function openBrowser({ watch } = {}) {
     else if (m.method === 'Network.responseReceived' && watch) watch({ id: m.params.requestId, url: m.params.response.url, status: m.params.response.status });
   };
   let post;
+  // The number the script asked to end with, once it has. A command is answered only while the browser
+  // is there, and a script left waiting for an answer that never comes is ended by Node itself with
+  // the number 13, which among the readers means "nothing by that name exists". So when the browser
+  // goes away, the script ends here: with its own number when it was closing anyway, and otherwise as
+  // a read that did not finish loading (15).
+  let ending = null;
   if (process.env.UMANGO_SHELL === '1' && process.send) {
     process.on('message', got);
     process.on('disconnect', () => process.exit(1));   // the app was closed in the middle of a read
@@ -106,6 +112,7 @@ export async function openBrowser({ watch } = {}) {
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('could not connect to the browser')); });
     ws.onmessage = e => got(JSON.parse(e.data));
+    ws.onclose = () => process.exit(ending ?? 15);
     post = m => ws.send(JSON.stringify(m));
   }
   const send = (method, params = {}) => new Promise(res => { const i = ++seq; waiting.set(i, res); post({ id: i, method, params }); });
@@ -130,7 +137,8 @@ export async function openBrowser({ watch } = {}) {
       const r = await send('Network.getCookies', { urls: [url] });
       return (r.result?.cookies || []).filter(c => c.value).map(c => c.name);
     },
-    quit: async code => { try { await send('Browser.close'); } catch { /* already gone */ } process.exit(code); },
+    // The browser is asked to close and given two seconds to say so; it does not always answer.
+    quit: async code => { ending = code; try { await Promise.race([send('Browser.close'), new Promise(res => setTimeout(res, 2000))]); } catch { /* already gone */ } process.exit(code); },
   };
 }
 

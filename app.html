@@ -260,6 +260,9 @@
   label.check input { margin-top: 3px; accent-color: var(--accent); }
   .row2 { display: flex; gap: 6px; align-items: center; }
   .row2.wrap { flex-wrap: wrap; }
+  /* The list of kinds is as wide as its longest name, and what is typed beside it gets the rest. */
+  .row2 #kind { flex: 0 0 auto; width: auto; max-width: 60%; }
+  .row2 #query { flex: 1 1 0; min-width: 0; }
   select.field { flex: 0 0 auto; max-width: 46%; }
   input.grow { flex: 1 1 100px; }
   label.line { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--dim); }
@@ -387,6 +390,8 @@
               <select class="field" id="kind" aria-label="Kind of source">
                 <option value="youtube/search">YouTube search</option>
                 <option value="youtube/playlists">YouTube playlists</option>
+                <option value="youtube/channel">YouTube channel</option>
+                <option value="youtube/playlist">One YouTube playlist</option>
                 <option value="tiktok/search">TikTok search</option>
                 <option value="tiktok/tag">TikTok hashtag</option>
                 <option value="tiktok/creator">TikTok creator</option>
@@ -480,9 +485,9 @@
   }
   // Inside the app's own program (shell/main.mjs) sources are read in a window of its own that is never shown.
   if (SHELL) $('#readHint').textContent = 'Sources are read inside this app, in a window that is never shown.';
-  const KIND = { 'youtube/search': 'YouTube search', 'youtube/playlists': 'YouTube playlists', 'tiktok/search': 'TikTok search', 'tiktok/tag': 'TikTok hashtag', 'tiktok/creator': 'TikTok creator', 'facebook/page': 'Facebook Page' };
+  const KIND = { 'youtube/search': 'YouTube search', 'youtube/playlists': 'YouTube playlists', 'youtube/channel': 'YouTube channel', 'youtube/playlist': 'YouTube playlist', 'youtube/web': 'Found on the web', 'tiktok/search': 'TikTok search', 'tiktok/tag': 'TikTok hashtag', 'tiktok/creator': 'TikTok creator', 'facebook/page': 'Facebook Page' };
   const SITE = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook' };
-  const HINT = { 'youtube/search': 'octopus camouflage', 'youtube/playlists': 'top hits 2026', 'tiktok/search': 'lyrebird', 'tiktok/tag': 'octopus', 'tiktok/creator': 'natgeo', 'facebook/page': 'NatGeoTV' };
+  const HINT = { 'youtube/search': 'octopus camouflage', 'youtube/playlists': 'top hits 2026', 'youtube/channel': '@natgeo octopus', 'youtube/playlist': 'its address', 'tiktok/search': 'lyrebird', 'tiktok/tag': 'octopus', 'tiktok/creator': 'natgeo', 'facebook/page': 'NatGeoTV' };
   // Feeds to start from. Each is a ready recipe, so it plays without the AI having to be asked first.
   // They read from YouTube only: it has answered every time, where TikTok sometimes asks to confirm a
   // person is there, and a first feed should simply work. Other platforms are a sentence away in the chat.
@@ -934,7 +939,11 @@
       const kind = KIND[`${s.platform}/${s.how}`] || `${s.platform} ${s.how}`;
       const remove = iconButton('close', 'Remove this source', 'ib flat small', { label: `Remove ${kind} ${s.query}` });
       remove.addEventListener('click', () => { recipe.sources.splice(i, 1); dirty = true; paintRecipe(); });
-      list.appendChild(el('li', {}, el('span', { className: 'what' }, el('span', { className: 'kind', textContent: kind }), s.query,
+      // One playlist is kept by its number and a channel by its handle; once read, the name YouTube
+      // gives it is shown (with the words searched for inside a channel, when there are any).
+      const words = s.how === 'channel' && String(s.query).includes(' ') ? ` · ${String(s.query).slice(String(s.query).indexOf(' ') + 1)}` : '';
+      const shown = ['channel', 'playlist'].includes(s.how) && state && state.name ? `${state.name}${words}` : s.query;
+      list.appendChild(el('li', {}, el('span', { className: 'what' }, el('span', { className: 'kind', textContent: kind }), shown,
         el('span', { className: `state${state && state.bad ? ' bad' : ''}`, textContent: state ? state.text : 'Not saved yet' })), remove));
     });
     if (!recipe.sources.length) list.appendChild(el('li', { className: 'dim', textContent: 'No sources yet. Ask in the Chat tab, or add one below.' }));
