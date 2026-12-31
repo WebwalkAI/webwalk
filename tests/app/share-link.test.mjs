@@ -279,4 +279,12 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   v = await look();
   check('a ready feed opens on the swipe page as a feed of thirty videos under its own name', v.shared && v.start && v.name === '\u201CDessert Close-ups\u201D' && v.line === '30 videos', JSON.stringify({ name: v.name, line: v.line }));
   check('and the page counts that it was opened from the page where Webwalk can be had', v.counted === 'link-opened link-from-get', v.counted);
+
+  // A link that names more videos than a link may hold: the page takes the first hundred. The numbers
+  // are made up and the feed is not started, so nothing is asked for.
+  const long = Buffer.from(JSON.stringify({ v: 1, t: 'A long one', r: { sources: [] }, s: Array.from({ length: 130 }, (_, i) => `manyVids${String(i).padStart(3, '0')}`) })).toString('base64url');
+  await page.run(`document.querySelector('#feed').src = '/index.html?n=${++n}#webwalk-${long}'; true`);
+  await sleep(3000);
+  v = await look();
+  check('a link that names 130 videos opens as a feed of a hundred', v.shared && v.start && v.line === '100 videos', JSON.stringify({ name: v.name, line: v.line }));
 }

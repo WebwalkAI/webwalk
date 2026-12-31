@@ -24,8 +24,8 @@ export default async function ({ call, check, openai }) {
 
   const opened = await call('POST', 'shared', { code: `look: ${link({ v: 1, t: 'Start with these', r: { sources: [yt('facts')] }, s: [ONE, FULL.id, GONE, TWO, ONE, 'not a video', 42, 'fb:1008790045035634', '<script>'] })}` });
   check('a link gives the videos it names: each once, in order, and only what has the form of a video number', opened.status === 200 && JSON.stringify(opened.data.picks) === JSON.stringify([ONE, FULL.id, GONE, TWO]), JSON.stringify(opened.data.picks));
-  const many = await call('POST', 'shared', { code: link({ v: 1, t: 'Many', r: { sources: [yt('facts')] }, s: Array.from({ length: 50 }, (_, i) => `manyPicks${String(i).padStart(2, '0')}`) }) });
-  check('thirty at most', many.status === 200 && many.data.picks.length === 30, String((many.data.picks || []).length));
+  const many = await call('POST', 'shared', { code: link({ v: 1, t: 'Many', r: { sources: [yt('facts')] }, s: Array.from({ length: 130 }, (_, i) => `manyPick${String(i).padStart(3, '0')}`) }) });
+  check('a hundred at most, the first ones', many.status === 200 && many.data.picks.length === 100 && many.data.picks[99] === 'manyPick099', String((many.data.picks || []).length));
 
   const made = await call('POST', 'chats', { title: opened.data.title, recipe: opened.data.recipe, picks: opened.data.picks });
   const chat = made.data.id;

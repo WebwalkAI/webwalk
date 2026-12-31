@@ -34,7 +34,7 @@ export default async function ({ call, makeChat, check }) {
   const inLink = link ? unpack(link) : {};
   check('the link holds the name, the recipe and the numbers of the videos, and nothing else', JSON.stringify(Object.keys(inLink).sort()) === JSON.stringify(['r', 's', 't', 'v']) && inLink.t === 'Mixed', Object.keys(inLink).join(','));
   check('its videos are the feed\'s own, in the feed\'s order, YouTube and TikTok', feed.includes(feedId(FACEBOOK)) && inLink.s.includes(FULL.id) && inLink.s.includes(TIKTOK.id) && JSON.stringify(inLink.s) === JSON.stringify(feed.filter(id => !id.startsWith('fb:'))), JSON.stringify(inLink.s));
-  check('Facebook videos are left out of a link, since they only play in the app', !inLink.s.some(id => id.startsWith('fb:')) && inLink.s.length <= 30);
+  check('Facebook videos are left out of a link, since they only play in the app', !inLink.s.some(id => id.startsWith('fb:')) && inLink.s.length <= 100);
   const fromLink = await call('POST', 'shared', { code: `watch this ${link}` });
   check('a pasted link is read like a code, though its address also says "webwalk-"', fromLink.status === 200 && fromLink.data.title === 'Mixed' && fromLink.data.recipe.sources.length === 3 && !('s' in fromLink.data) && !('videos' in fromLink.data), JSON.stringify(fromLink.data).slice(0, 160));
   check('and gives the videos it names, in their order, for the new chat to start with', JSON.stringify(fromLink.data.picks) === JSON.stringify(inLink.s), JSON.stringify(fromLink.data.picks));

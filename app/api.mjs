@@ -1423,7 +1423,9 @@ const shareCode = c => `webwalk-${Buffer.from(JSON.stringify({ v: 1, t: c.title,
 // github.com/WebwalkAI/webwalkai.github.io, filled by tools/publish-page.mjs. The setting UMANGO_SHARE_PAGE names another address (the checks use one that
 // does not exist); if what it names is no https address, sharing gives a bare code.
 const SHARE_PAGE = (process.env.UMANGO_SHARE_PAGE || 'https://webwalk.ai/').replace(/#.*$/, '');
-const SNAPSHOT = 30;
+// How many videos a link holds: an evening's worth for somebody with nothing installed, and a link
+// that chat apps still take whole (each video adds some 23 letters to it).
+const SNAPSHOT = 100;
 function shareLink(c, index) {
   if (!/^https:\/\/[^\s#]+$/.test(SHARE_PAGE)) return null;
   const mains = feedOf(c, index).rows.map(r => r.main);
@@ -1431,11 +1433,11 @@ function shareLink(c, index) {
   return `${SHARE_PAGE}#webwalk-${Buffer.from(JSON.stringify(held)).toString('base64url')}`;
 }
 // The videos a link names, as somebody else's text: only what has the form of a YouTube or a TikTok
-// video number is taken, each once, thirty at most. They are given back as the index names them.
+// video number is taken, each once, a hundred at most. They are given back as the index names them.
 const PICK = { tiktok: /^\d{15,22}$/, youtube: /^[\w-]{11}$/ };
 function picksOf(list) {
   const out = [];
-  for (const id of Array.isArray(list) ? list.slice(0, 200) : []) {
+  for (const id of Array.isArray(list) ? list.slice(0, 400) : []) {
     const key = typeof id !== 'string' ? '' : PICK.tiktok.test(id) ? `tiktok:${id}` : PICK.youtube.test(id) ? `youtube:${id}` : '';
     if (key && !out.includes(key)) out.push(key);
     if (out.length >= SNAPSHOT) break;
@@ -1458,7 +1460,8 @@ function openShared(text) {
 
 // A video a link brought is one this copy may never have read: the index gets an entry for it that
 // holds its number and nothing else. Its name and its maker are then asked of YouTube's public lookup
-// for embedded videos, one plain request per video, thirty at most, only when a link is added. (The
+// for embedded videos, one plain request per video, a hundred at most and five at a time, only when a
+// link is added. (The
 // setting UMANGO_YOUTUBE_LOOKUP names another address for it, or "off"; the checks use a stand-in.)
 // A number that names no video is marked as one that cannot be played, since a link written by hand or
 // by an AI can hold numbers that were made up. TikTok is not asked: its videos keep an empty name.
