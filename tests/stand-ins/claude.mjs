@@ -11,6 +11,8 @@
 //   { "judge": { "no": ["Song"], "yes": ["Hits"] } } the judge answers no about a video whose line has
 //                                                    one of the first words, yes for one of the second;
 //                                                    with "wait": 5000 it takes five seconds over it
+//   { "judge": { "first": 3 } }                      the judge answers for the first three videos of each
+//                                                    round and leaves the others out of its answer
 //   { "offers": [{ "label": "..", "say": ".." }] }   the director offers these next steps
 //   { "recipe": { .. } }                             told "build it", the director answers with this recipe
 import { readFileSync } from 'node:fs';
@@ -32,7 +34,8 @@ if (/^Questions:/.test(input)) {
   const has = (line, words) => (Array.isArray(words) ? words : []).some(w => line.includes(w));
   const said = line => (has(line, (how.judge || {}).no) ? 'n' : has(line, (how.judge || {}).yes) ? 'y' : 'u');
   if ((how.judge || {}).wait > 0) await new Promise(done => setTimeout(done, Math.min(20000, how.judge.wait)));
-  out({ answers: videos.map((line, i) => ({ n: i + 1, a: Array(questions).fill(said(line)) })) });
+  const first = Number.isInteger((how.judge || {}).first) ? how.judge.first : videos.length;
+  out({ answers: videos.slice(0, first).map((line, i) => ({ n: i + 1, a: Array(questions).fill(said(line)) })) });
 } else if (args.includes('WebSearch')) {
   out({ handles: [] });
 } else {

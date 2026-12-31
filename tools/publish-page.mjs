@@ -59,6 +59,20 @@ for (const file of readdirSync(root).filter(name => /^google[0-9a-f]{8,}\.html$/
 for (const file of readdirSync(join(root, 'fonts'))) cpSync(join(root, 'fonts', file), join(out, 'fonts', file));
 cpSync(join(root, 'icons', 'icon.ico'), join(out, 'favicon.ico'));
 cpSync(join(root, 'icons', 'icon-512.png'), join(out, 'icon-512.png'));
+// What a search engine goes by: the list of the pages worth listing, and a file that says nothing is
+// kept from it and where that list is. The swipe page is not in the list. With no feed it only leads
+// on to get.html, and a feed is in what follows "#", which is never sent to anyone. Each page in the
+// list also names its own address in its head (rel="canonical"), and the two have to agree.
+const LISTED = ['get.html', ...WORDS];
+for (const file of LISTED) {
+  if (!readFileSync(join(root, file), 'utf8').includes(`<link rel="canonical" href="https://${SITE}/${file}">`)) throw new Error(`${file} does not name https://${SITE}/${file} as its own address (rel="canonical"). The pages were copied; the list for search engines was not written.`);
+}
+writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${LISTED.map(file => `  <url><loc>https://${SITE}/${file}</loc></url>`).join('\n')}
+</urlset>
+`);
+writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: https://${SITE}/sitemap.xml\n`);
 writeFileSync(join(out, '.nojekyll'), '');   // tells GitHub Pages to serve the files as they are
 writeFileSync(join(out, 'README.md'), `# The Webwalk feed page
 
@@ -66,9 +80,9 @@ This is the page that plays a feed shared from Webwalk. A link to it carries the
 its name, how it is made, and the numbers of its first videos. That part of a link never leaves the
 browser of the person who opens it, so this site receives nothing about what anybody watches.
 
-Opened with no link, the page says what Webwalk is and plays nothing. Webwalk is an independent
-project and is not affiliated with YouTube, TikTok or Facebook; the videos of a feed play in
-YouTube's and TikTok's own players.
+Opened with no link, it plays nothing and leads on to the page about Webwalk. Webwalk is an
+independent project and is not affiliated with YouTube, TikTok or Facebook; the videos of a feed
+play in YouTube's and TikTok's own players.
 
 \`get.html\` is the page where Webwalk can be had. \`privacy.html\` says what Webwalk keeps and sends,
 and \`terms.html\` holds the terms of use.

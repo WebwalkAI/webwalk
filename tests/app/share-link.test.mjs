@@ -191,6 +191,12 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   await sleep(2000);
   f = await front();
   check('a link that cannot be read gets the front page there, with a line saying so, and no feed of ours in its place', f.front && f.warn && f.frames === 0, JSON.stringify({ front: f.front, warn: f.warn }));
+  // The bare public address shows the page about Webwalk. A copy on this computer does the same when
+  // asked to.
+  await page.run(`document.querySelector('#feed').src = '/index.html?front=get&n=${++n}'; true`);
+  await sleep(2000);
+  const landed = await feedDo(`return { at: w.location.pathname, title: w.document.title, frames: w.document.querySelectorAll('iframe').length };`);
+  check('the bare address goes on to the page where Webwalk can be had, and no player is made on the way', landed.at === '/get.html' && /^Webwalk: /.test(landed.title) && landed.frames === 0, JSON.stringify(landed));
 
   // ---------- the page where Webwalk can be had ----------
   // It is loaded in the same frame. Where it would send an address, a function of this check stands
@@ -200,7 +206,7 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   await feedDo(`w.__sent = []; w.getTest.send = async what => { w.__sent.push(what); };`);
   const get = () => feedDo(`const d = w.document, up = q => { const e = d.querySelector(q); return !!e && !e.hidden && w.getComputedStyle(e).display !== 'none'; };
     return { title: d.title, picked: [...d.querySelectorAll('.pick button')].filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.has).join(','),
-      form: up('#list'), download: up('#download'), mac: up('#mac'), href: d.querySelector('#download').getAttribute('href') || '', says: up('#says') ? d.querySelector('#says').textContent : '', result: d.querySelector('#result').textContent, kind: d.querySelector('#result').className,
+      form: up('#list'), download: up('#download'), toSelf: up('#toSelf'), shared: w.__shared || null, mac: up('#mac'), href: d.querySelector('#download').getAttribute('href') || '', says: up('#says') ? d.querySelector('#says').textContent : '', result: d.querySelector('#result').textContent, kind: d.querySelector('#result').className,
       sent: w.__sent || [], counted: w.COUNT.asked.join(' '), counting: w.COUNT.live(), outside: w.performance.getEntriesByType('resource').filter(e => !e.name.startsWith(w.location.origin) && !e.name.startsWith('https://i.ytimg.com/vi/')).length,
       pictures: [...d.querySelectorAll('#wall img')].map(i => i.src), frames: d.querySelectorAll('iframe').length, feeds: [...d.querySelectorAll('#feeds button')].map(b => b.textContent), shown: [...d.querySelectorAll('#feeds button')].findIndex(b => b.getAttribute('aria-pressed') === 'true'),
       wish: d.querySelector('#wish q').textContent, play: d.querySelector('#playIt').getAttribute('href') || '', brand: up('#bar .brand') ? d.querySelector('#bar .brand').textContent.trim() : '' };`);
@@ -208,7 +214,7 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   const held = href => { try { const m = /^\.\/\?from=get#webwalk-([\w-]+)$/.exec(href); return JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8')); } catch { return {}; } };
   const type = text => feedDo(`w.document.querySelector('#email').value = ${JSON.stringify(text)}; w.document.querySelector('#list').requestSubmit();`);
   let g = await get();
-  check('the page about getting Webwalk asks one question first, with no answer chosen for the visitor', g.title === 'Get Webwalk' && g.picked === '' && !g.form && !g.download, JSON.stringify({ picked: g.picked, form: g.form }));
+  check('the page about getting Webwalk asks one question first, with no answer chosen for the visitor', /^Webwalk: /.test(g.title) && g.picked === '' && !g.form && !g.download, JSON.stringify({ picked: g.picked, form: g.form }));
   await picture('get-page');
   // The top of the page is a wall of pictures from a few ready feeds. It makes no player.
   check('the top is a wall of pictures from YouTube\'s picture server, under Webwalk\'s name, and no player is made', g.pictures.length >= 36 && g.pictures.every(src => /^https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/mqdefault\.jpg$/.test(src)) && g.frames === 0 && g.brand === 'Webwalk', `${g.pictures.length} pictures, ${g.frames} frames, ${g.brand}`);
@@ -235,6 +241,18 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   await feedDo(`w.document.querySelector('.pick [data-has="claude"]').click();`);
   g = await get();
   check('so is somebody with Claude Code, told that it has to be installed', g.picked === 'claude' && g.download && !g.form && g.mac && /installed and signed in/.test(g.says), g.says);
+  // A visitor on a phone: the check says that this is one, and stands in for the phone's share sheet.
+  await feedDo(`w.getTest.phone = true; w.getTest.share = async what => { w.__shared = what; }; w.document.querySelector('.pick [data-has="chatgpt"]').click();`);
+  g = await get();
+  check('on a phone the download is not offered: the visitor is told Webwalk runs on a computer, and offered to send the page to themselves', g.toSelf && !g.download && !g.form && g.mac && /runs on a Windows computer/.test(g.says), g.says);
+  await picture('get-page-phone');
+  await feedDo(`w.document.querySelector('#toSelf').click();`);
+  await sleep(200);
+  g = await get();
+  check('what is sent is the site\'s own address and nothing of the visitor, and no address is asked for', g.shared && g.shared.url === 'https://webwalk.ai/' && Object.keys(g.shared).sort().join(',') === 'text,title,url' && !g.form && g.sent.length === 0, JSON.stringify(g.shared));
+  await feedDo(`w.getTest.phone = false; w.document.querySelector('.pick [data-has="claude"]').click();`);
+  g = await get();
+  check('and off a phone the download is back', g.download && !g.toSelf, JSON.stringify({ download: g.download, toSelf: g.toSelf }));
   await feedDo(`w.document.querySelector('#mac').click();`);
   g = await get();
   check('whoever is not on Windows is told there is no Mac version yet, and offered the list in the download\'s place', g.form && !g.download && !g.mac && /Mac is not out yet/.test(g.says), g.says);
@@ -251,7 +269,7 @@ export default async function ({ makeChat, call, check, page, main, feedDo, key,
   check('an address is sent once, with the answer and that the visitor came from a link, and nothing else', g.sent.length === 1 && JSON.stringify(g.sent[0]) === '{"email":"somebody@example.com","has":"neither","from":"link"}', JSON.stringify(g.sent));
   check('the visitor is told they are on the list, and the form is gone', g.kind === 'good' && /on the list/.test(g.result) && !g.form, g.result);
   await picture('get-page-joined');
-  check('the visit, the feed picked, the answers and the joining are counted by name; no address is', g.counted === 'get-visit get-picked get-has-chatgpt get-has-claude get-wants-mac get-has-neither get-joined-other', g.counted);
+  check('the visit, the feed picked, the answers and the joining are counted by name; no address is', g.counted === 'get-visit get-picked get-has-chatgpt get-has-claude get-to-self get-wants-mac get-has-neither get-joined-other', g.counted);
   check('and nothing on this page was fetched from anywhere but the test copy and YouTube\'s picture server', !g.counting && g.outside === 0, `counting:${g.counting} outside:${g.outside}`);
 
   // One of the ready feeds, opened: the swipe page takes it as any link, and counts where it came from.

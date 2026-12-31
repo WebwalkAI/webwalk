@@ -1070,6 +1070,15 @@ async function sortOut(id) {
     await round(batches[0], 0);
     for (let i = 1; i < batches.length && !failed && !sortAgain.has(id); i += 4) await Promise.all(batches.slice(i, i + 4).map((keys, j) => round(keys, i + j)));
     if (!failed && done) await relist(`Checked ${done} videos`);
+    // A pass takes 200 videos at most, and the judge may leave a video out of its answer. What is
+    // still unanswered goes to another pass, for as long as the last one got an answer for some
+    // video: each such pass leaves fewer, so this ends. A pass that got no answer at all says so and
+    // is the last; the videos stay in, said to be not checked yet, until something else starts a pass.
+    if (!failed && !sortAgain.has(id)) {
+      const left = pool.filter(k => questions.some(q => !answerOf(q.id, k))).length;
+      if (left && done) sortAgain.add(id);
+      else if (left) await withChat(id, c => { note(c, `${left} video${left === 1 ? '' : 's'} could not be checked against the rules: the judge gave no answer for ${left === 1 ? 'it' : 'them'}`); });
+    }
     if (failed) {
       if (['signin', 'noplan', 'missing'].includes(failed.problem)) askProgramAgain();
       const why = JUDGE_PROBLEM[failed.problem] ? JUDGE_PROBLEM[failed.problem](PROGRAMS[failed.by] || PROGRAMS.claude) : failed.detail || 'the judge gave no usable answer';
